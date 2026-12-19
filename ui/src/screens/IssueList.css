@@ -380,3 +380,32 @@
   opacity: 1;
   scale: 1;
 }
+
+/*
+ * Split (docs/design.md › Split): with room for both, the list on the left and the focused issue
+ * on the right, as on the Pull requests page. `Main` adds `split` to the workspace only then;
+ * narrower, the list and the open issue take turns.
+ */
+.workspace.split {
+  flex-direction: row;
+  gap: 24px;
+}
+
+.workspace.split > .issue-list {
+  flex: none;
+  width: 360px;
+}
+
+.workspace.split > .issue-detail {
+  position: relative;
+  inset: auto;
+  flex: 1;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) 240px;
+  column-gap: 24px;
+}
+
+.split-empty {
+  position: relative;
+  flex: 1;
+}

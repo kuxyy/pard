@@ -50,6 +50,8 @@ export const SHORTCUTS = {
   "go.issues": key("i", "G I"),
   "go.list": key("l", "G L"),
   "go.board": key("b", "G B"),
+  "go.timeline": key("t", "G T"),
+  "go.split": key("d", "G D"),
   "go.prs": key("p", "G P"),
   "go.releases": key("r", "G R"),
   "go.actions": key("a", "G A"),

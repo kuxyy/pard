@@ -285,6 +285,18 @@ export const KEYLINE = {
       "M3 6C3 4.3431 4.3431 3 6 3L18 3C19.6569 3 21 4.3431 21 6L21 18C21 19.6569 19.6569 21 18 21L6 21C4.3431 21 3 19.6569 3 18L3 6ZM9 3L9 21M15 3L15 21",
     ],
   },
+  // Not in Keyline's set: drawn here in its plain stroke (2026-12-18, owner approved the two views).
+  // Three bars on offset days, and the panel of `columns-3` with one divider.
+  timeline: {
+    paths: [
+      "M4 6H13M8 12H20M6 18H15",
+    ],
+  },
+  panelLeft: {
+    paths: [
+      "M3 6C3 4.3431 4.3431 3 6 3L18 3C19.6569 3 21 4.3431 21 6L21 18C21 19.6569 19.6569 21 18 21L6 21C4.3431 21 3 19.6569 3 18L3 6ZM10 3L10 21",
+    ],
+  },
   arrowLeft: {
     paths: [
       "M19 12H5.94129M11.8771 5L5.17385 11.5875C4.94205 11.8153 4.94205 12.1847 5.17385 12.4125L11.8771 19",

@@ -224,7 +224,7 @@ test("a shortcut shows in the tooltip on focus, never inside a sidebar button", 
   await expect(tooltip).toHaveCount(0);
 
   await tabTo(page, "Roadmap");
-  await expect(tooltip.locator("kbd.key")).toHaveText(["G", "I", "G", "L", "G", "B"]);
+  await expect(tooltip.locator("kbd.key")).toHaveText(["G", "I", "G", "L", "G", "B", "G", "T", "G", "D"]);
   // Inside the window, beside the sidebar.
   await settled(tooltip);
   const box = await tooltip.boundingBox();

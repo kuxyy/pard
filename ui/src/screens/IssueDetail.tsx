@@ -48,6 +48,11 @@ interface Props {
   pullRequests?: readonly PullRequest[];
   /** Opens a linked pull request, by key. */
   onOpenPr?: (key: string) => void;
+  /**
+   * Shown beside the list (Split) while the list has the keys: it takes neither the focus nor the
+   * keys, and has no Back, since the list is right there.
+   */
+  embedded?: boolean;
 }
 
 /**
@@ -73,12 +78,13 @@ export function IssueDetail({
   commentWrites,
   pullRequests = [],
   onOpenPr = () => {},
+  embedded = false,
 }: Props) {
   const { issue, key, status, priority, estimate, milestone } = detail;
   const issueNote = writeNote(issue.write);
   const scroller = useRef<HTMLDivElement>(null);
   // The editor has no hint line: its buttons name their keys.
-  useHints("over", editing ? [] : [
+  useHints("over", editing || embedded ? [] : [
     hint("edit", "detail.edit"),
     hint("next, previous", "detail.next", "detail.previous"),
     hint("comment", "detail.comment"),
@@ -88,8 +94,10 @@ export function IssueDetail({
   // A new issue starts at its top, with the keys on the page; opened to edit (`E` on the list),
   // the editor has them.
   const editingNow = useRef(editing);
+  const embeddedNow = useRef(embedded);
   useLayoutEffect(() => {
     editingNow.current = editing;
+    embeddedNow.current = embedded;
   });
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -97,8 +105,14 @@ export function IssueDetail({
     el.scrollTop = 0;
     // In a narrow window the whole issue scrolls, not the description alone.
     if (el.parentElement) el.parentElement.scrollTop = 0;
-    if (!editingNow.current) el.focus();
+    if (!editingNow.current && !embeddedNow.current) el.focus();
   }, [key]);
+  // From beside the list to open (`Enter` on a row): the keys come here.
+  const wasEmbedded = useRef(embedded);
+  useLayoutEffect(() => {
+    if (wasEmbedded.current && !embedded && !editingNow.current) scroller.current?.focus();
+    wasEmbedded.current = embedded;
+  }, [embedded]);
   // Out of the editor, the keys go back to the page.
   const wasEditing = useRef(editing);
   useLayoutEffect(() => {
@@ -121,10 +135,14 @@ export function IssueDetail({
     <section className="issue-detail" aria-label={`Issue ${key}`}>
       <div className="detail-main" ref={scroller} tabIndex={-1}>
         <nav className="detail-crumbs secondary" aria-label="Breadcrumbs">
-          <button type="button" className="crumb" onClick={onBack}>
-            Issues
-          </button>
-          <span aria-hidden="true">›</span>
+          {!embedded && (
+            <>
+              <button type="button" className="crumb" onClick={onBack}>
+                Issues
+              </button>
+              <span aria-hidden="true">›</span>
+            </>
+          )}
           <span className="id">{key}</span>
           <span className="spacer" />
         </nav>
