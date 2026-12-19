@@ -160,8 +160,8 @@
 }
 
 /*
- * Stacked pills (2 or more). Every pill keeps its natural width; the stack only translates them,
- * so spreading and closing never lay anything out (transform and opacity run on the compositor).
+ * Stacked pills (2 or more). Every pill keeps its natural width; the stack only translates and
+ * clips them, so spreading and closing never lay anything out.
  * `--shift`, `--i`, `--ri`, `--last` and `--reserved` are measured and written by
  * `useStackedPills`. The sizer is an empty box of the stacked width (`--reserved`) that keeps it
  * in the row's layout; the pills lie over it, right-anchored, and spread leftwards out of it.
@@ -198,6 +198,11 @@
   max-width: 200px;
   pointer-events: auto;
   transform: translateX(var(--shift, 0px));
+  /*
+   * Stacked, a pill shows its slice and the part under the next pill, no more: the rest is cut,
+   * so a long label never sticks out past a short PR into the date. The outsets keep its shadow.
+   */
+  clip-path: inset(-8px var(--clip, 0px) -8px -8px);
 }
 
 /* The next pill lies over the PR's last 12 px: its words stop short of them. */
@@ -223,6 +228,7 @@
 .issue-row .row-labels.stacked:hover .row-label-stack .row-pill,
 .issue-row .row-labels.stacked:focus-within .row-label-stack .row-pill {
   transform: none;
+  clip-path: inset(-8px -8px -8px -8px);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -256,13 +262,17 @@
   .row-labels.stacked[data-live] .row-pill {
     --delay-open: calc(var(--i, 0) * var(--delay-stagger-step));
     --delay-close: calc(var(--ri, 0) * var(--delay-stagger-step));
-    transition: transform var(--speed-slow) var(--ease-out-quad) var(--delay-close);
+    transition:
+      transform var(--speed-slow) var(--ease-out-quad) var(--delay-close),
+      clip-path var(--speed-slow) var(--ease-out-quad) var(--delay-close);
   }
 
   /* Spreading: slower and eased at both ends, so it opens as gradually as it closes. */
   .row-labels.stacked[data-live]:hover .row-label-stack .row-pill,
   .row-labels.stacked[data-live]:focus-within .row-label-stack .row-pill {
-    transition: transform var(--duration-spread-out) var(--ease-in-out-quad) var(--delay-open);
+    transition:
+      transform var(--duration-spread-out) var(--ease-in-out-quad) var(--delay-open),
+      clip-path var(--duration-spread-out) var(--ease-in-out-quad) var(--delay-open);
   }
 
   /* The soft edge fades in as the spread starts and out once the last pill has closed. */

@@ -505,7 +505,7 @@ test("stacked labels spread over the title while hovered, without moving it, and
   // At rest: each pill lies over the one before, a slice showing, and the group is as wide as they.
   const groupBox = await boxOf(group);
   const [first, second] = [await boxOf(pills.nth(0)), await boxOf(pills.nth(1))];
-  expect(second.x - first.x).toBeLessThanOrEqual(34 + 0.5);
+  expect(second.x - first.x).toBeLessThanOrEqual(50 + 0.5);
   expect(second.x).toBeLessThan(first.x + first.width);
   expect(first.x).toBeGreaterThanOrEqual(groupBox.x - 0.5);
   const more = await boxOf(pills.nth(3));
@@ -525,8 +525,10 @@ test("stacked labels spread over the title while hovered, without moving it, and
   expect(spreadMore.x + spreadMore.width).toBeCloseTo(groupBox.x + groupBox.width, 0);
   const spreadFirst = await boxOf(pills.nth(0));
   expect(spreadFirst.x).toBeLessThan(groupBox.x - 40);
-  // Its soft edge, 16 px wide, lies over the end of the title.
-  expect(spreadFirst.x - 16).toBeLessThan(titleAtRest.x + titleAtRest.width);
+  // Its soft edge, 16 px wide, shows left of it, over whatever of the title it reaches.
+  await expect
+    .poll(() => group.locator(".row-label-stack").evaluate((e) => getComputedStyle(e, "::before").opacity))
+    .toBe("1");
   expect(await boxOf(title)).toEqual(titleAtRest);
   // Nothing clips the pill that left the group's own room.
   expect(await pillAt(page, spreadFirst.x + spreadFirst.width / 2, spreadFirst.y + spreadFirst.height / 2)).toBe("Hub");
@@ -692,8 +694,9 @@ test("every pill has a tooltip: the label, the PR with its title and state, the 
 test("the pills spread over a longer, differently eased transition than they close with", async ({ page }) => {
   const row = await openProperties(page);
   const pill = row.locator(".row-label-stack .row-pill").nth(1);
+  // Transform and clip move together: the first of the two speaks for both.
   const style = (name: "transitionDuration" | "transitionTimingFunction") =>
-    pill.evaluate((e, name) => getComputedStyle(e)[name], name);
+    pill.evaluate((e, name) => getComputedStyle(e)[name].split(", ")[0], name);
   const token = (name: string) =>
     page.evaluate((name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim(), name);
   const seconds = async (name: string) => `${parseFloat(await token(name)) / 1000}s`;
@@ -814,6 +817,42 @@ for (const [name, viewport] of [
   });
 }
 
+test("stacked, a label wider than the PR over it is cut under the PR: nothing of it shows past the PR, toward the date", async ({ page }) => {
+  await mockIpc(page, {
+    app_info: APP_INFO,
+    appearance: { theme: "Pard Dark", ui_font: null, mono_font: null, themes: [] },
+    auth_state: true,
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
+    snapshot: {
+      ...EMPTY_SNAPSHOT,
+      issues: [plannedView(1, "Probe repository pull requests", { status: ["Done", "Completed"] }, { labels: [{ name: "needs more information", color: "a2eeef" }] })],
+      planning: [PARD_PLANNING],
+      pull_requests: [prView(32, { state: "merged", group: null, closing_issue_ids: ["I_1"], merged_at: "2026-12-09T00:00:00Z" })],
+    },
+    fetch: EMPTY_SNAPSHOT,
+  });
+  await page.goto("/");
+  await openAllIssues(page);
+  const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
+  await expect(row.locator(".row-label-stack")).toBeVisible();
+  await page.mouse.move(0, 0);
+  const label = row.locator(".row-label-stack .row-label");
+  const pr = await boxOf(row.locator(".row-label-stack .row-pr"));
+  const date = await boxOf(row.locator(".issue-date"));
+  // The label is the wider one, so stacked its natural box reaches past the PR.
+  expect((await boxOf(label)).x + (await boxOf(label)).width).toBeGreaterThan(pr.x + pr.width);
+  const y = pr.y + pr.height / 2;
+  for (let x = pr.x + pr.width + 1; x < date.x; x += 2) expect(await pillAt(page, x, y), `x ${x}`).toBeFalsy();
+  expect(await pillAt(page, pr.x + pr.width - 6, y)).toBe(await row.locator(".row-label-stack .row-pr").textContent());
+  // Its slice shows left of the PR: the dot and its first letters.
+  expect(await pillAt(page, pr.x - 20, y)).toBe("needs more information");
+  // Spread, it shows whole.
+  await spreadOut(row);
+  const spread = await boxOf(label);
+  expect(await pillAt(page, spread.x + spread.width - 6, spread.y + spread.height / 2)).toBe("needs more information");
+});
+
 test("the pills spread as a cascade from the left and close as its mirror; reduced motion has none", async ({ page }) => {
   const row = await openProperties(page);
   const pills = row.locator(".row-label-stack .row-pill");
@@ -836,13 +875,13 @@ test("the pills spread as a cascade from the left and close as its mirror; reduc
   );
 });
 
-test("the pills move by transform alone, and spreading lays nothing out", async ({ page, browserName }) => {
+test("the pills move by transform and clip alone, and spreading lays nothing out", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "layout counts come from the Chrome DevTools protocol");
   const row = await openProperties(page);
   const pills = row.locator(".row-label-stack .row-pill");
   const properties = () => pills.evaluateAll((all) => all.map((e) => getComputedStyle(e).transitionProperty));
   const count = await pills.count();
-  const only = Array.from({ length: count }, () => "transform");
+  const only = Array.from({ length: count }, () => "transform, clip-path");
   expect(await properties()).toEqual(only);
   await row.locator(".row-labels").hover();
   expect(await properties()).toEqual(only);

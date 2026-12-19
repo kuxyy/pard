@@ -1438,7 +1438,8 @@ function RowPills({
 }
 
 /**
- * Measures the stack's pills and writes where each one sits stacked (`--shift`), its place in the
+ * Measures the stack's pills and writes where each one sits stacked (`--shift`), how much of its
+ * right side the stack cuts off (`--clip`), its place in the
  * cascade (`--i` from the left, `--ri` from the right) and the width the row reserves
  * (`--reserved`). They are CSS variables so a hover only changes `transform`.
  */
@@ -1455,12 +1456,13 @@ function useStackedPills(
     const measure = () => {
       const kids = Array.from(host.children).filter((k): k is HTMLElement => k instanceof HTMLElement);
       const gap = parseFloat(getComputedStyle(host).columnGap) || 0;
-      const { shifts, reserved } = stackLayout(
+      const { shifts, reserved, clips } = stackLayout(
         kids.map((k) => ({ width: k.getBoundingClientRect().width, sliced: k.classList.contains("row-label") })),
         gap,
       );
       kids.forEach((k, i) => {
         k.style.setProperty("--shift", `${shifts[i] ?? 0}px`);
+        k.style.setProperty("--clip", `${clips[i] ?? 0}px`);
         k.style.setProperty("--i", String(i));
         k.style.setProperty("--ri", String(kids.length - 1 - i));
       });
