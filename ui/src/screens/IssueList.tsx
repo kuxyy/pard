@@ -39,7 +39,8 @@ import {
   type StatusTone,
 } from "./issue-list.ts";
 import { scopeIssues, scopeRepos, type Scope } from "./scope.ts";
-import type { PardProject } from "./project-sources.ts";
+import { inSource, type PardProject } from "./project-sources.ts";
+import { ProjectIcon } from "../icons/ProjectIcons.tsx";
 import type { ProjectCommands } from "./Main.tsx";
 import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
 import { detailAction, stepOpen } from "./issue-detail.ts";
@@ -59,7 +60,7 @@ import { commands } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
-import { BoardViewIcon, ChevronIcon, ListViewIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
+import { BoardViewIcon, ChevronIcon, ListViewIcon, PlusIcon, PrStateIcon, ProjectCubeIcon } from "../icons/GitHubIcons.tsx";
 import { labelColor } from "./issue-detail.ts";
 import { writeNote } from "./field-edit.ts";
 import { isRefusedNew } from "./new-issue.ts";
@@ -189,6 +190,7 @@ const ROW_AVATARS = 3;
 const ROW_LABELS = 3;
 const NO_COLLAPSED: ReadonlySet<string> = new Set();
 const NO_PRS: readonly LinkedPr[] = [];
+const NO_PROJECTS: readonly PardProject[] = [];
 /** What each planning key opens. */
 const PLANNING_OF = { status: "Status", priority: "Priority", milestone: "Milestone", estimate: "Estimate" } as const;
 /** The filter menus' "no filter" value: a label, priority or milestone can be any text, but not this. */
@@ -994,6 +996,7 @@ export function IssueList({
                     group={row.group}
                     tone={row.tone}
                     prs={linkedPrs.get(row.item.issue.node_id) ?? NO_PRS}
+                    projects={scope.kind === "project" ? NO_PROJECTS : projectsOf(pardProjects, row.item.issue)}
                     onOpenPr={onOpenPr}
                     position={row.position}
                     total={shown.length}
@@ -1186,6 +1189,8 @@ interface RowProps {
   group: string;
   tone: StatusTone;
   prs: readonly LinkedPr[];
+  /** The pard projects that hold the issue; none while one Project is open, since every row is in it. */
+  projects: readonly PardProject[];
   onOpenPr: ((key: string, checks: boolean) => void) | undefined;
   position: number;
   total: number;
@@ -1194,7 +1199,6 @@ interface RowProps {
   checked: boolean;
   selecting: boolean;
   disambiguateRepo: boolean;
-  /** A Project is open: every row is in it, so no row names it. */
   date: string;
   priorityIcons: PriorityIconsView;
   onFocus: () => void;
@@ -1210,6 +1214,7 @@ function IssueRow({
   group,
   tone,
   prs,
+  projects,
   onOpenPr,
   position,
   total,
@@ -1310,6 +1315,7 @@ function IssueRow({
               labels={issue.labels}
               // The chip stands for the open ones; merged and closed keep the badge.
               prs={prState === null ? prs : NO_PRS}
+              projects={projects}
             />
             {note !== null && <Tooltip label={note.text}>
               {(trigger) => (
@@ -1343,29 +1349,33 @@ function IssueRow({
 function RowPills({
   labels,
   prs,
+  projects,
 }: {
   labels: ListIssue["issue"]["labels"];
   prs: readonly LinkedPr[];
+  projects: readonly PardProject[];
 }) {
   const { shown, more } = rowLabels(labels, ROW_LABELS);
   const firstPr = prs[0];
-  const count = shown.length + (more > 0 ? 1 : 0) + (firstPr !== undefined ? 1 : 0);
+  const project = projects[0];
+  const count =
+    shown.length + (more > 0 ? 1 : 0) + (firstPr !== undefined ? 1 : 0) + (project !== undefined ? 1 : 0);
   if (count === 0) return null;
   const pills = (
     <>
       {shown.map((l) => (
-        <span key={l.name} className="pill row-pill row-label">
-          <span
-            className="label-dot"
-            aria-hidden="true"
-            style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }}
-          />
-          <Tooltip label={l.name} truncated>
-            {(trigger) => (
-              <span className="pill-text" data-own-hint="truncated" {...trigger}>{l.name}</span>
-            )}
-          </Tooltip>
-        </span>
+        <Tooltip key={l.name} label={l.name}>
+          {(trigger) => (
+            <span className="pill row-pill row-label" data-own-hint {...trigger}>
+              <span
+                className="label-dot"
+                aria-hidden="true"
+                style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }}
+              />
+              <span className="pill-text">{l.name}</span>
+            </span>
+          )}
+        </Tooltip>
       ))}
       {more > 0 && (
         <Tooltip label={labels.map((l) => l.name).join(", ")}>
@@ -1377,6 +1387,7 @@ function RowPills({
         </Tooltip>
       )}
       {firstPr !== undefined && <PrBadge prs={prs} />}
+      {project !== undefined && <ProjectPill projects={projects} />}
     </>
   );
   if (count === 1) return <span className="row-labels">{pills}</span>;
@@ -1388,14 +1399,48 @@ function RowPills({
         ))}
         {more > 0 && <span className="pill row-pill row-label-size-more" data-text={`+${more}`} />}
         {firstPr !== undefined && (
-          <span
-            className="pill row-pill row-pill-size-icon"
-            data-text={prs.length > 1 ? `#${firstPr.number} +${prs.length - 1}` : `#${firstPr.number}`}
-          />
+          <span className="pill row-pill row-pill-size-icon row-pr" data-text={prText(prs)} />
+        )}
+        {project !== undefined && (
+          <span className="pill row-pill row-pill-size-icon row-project" data-text={projectText(projects)} />
         )}
       </span>
       <span className="row-label-stack">{pills}</span>
     </span>
+  );
+}
+
+/** The pard projects that hold `issue`, in the sidebar's order. */
+function projectsOf(projects: readonly PardProject[], issue: ListIssue["issue"]): readonly PardProject[] {
+  const held = projects.filter((p) => p.sources.some((source) => inSource(issue, source)));
+  return held.length === 0 ? NO_PROJECTS : held;
+}
+
+/** One linked PR is its number; several are counted, as Linear does. */
+function prText(prs: readonly LinkedPr[]): string {
+  const [first] = prs;
+  return prs.length > 1 || first === undefined ? `${prs.length} PRs` : `#${first.number}`;
+}
+
+/** The project's name, or how many hold the issue. */
+function projectText(projects: readonly PardProject[]): string {
+  const [first] = projects;
+  return projects.length > 1 || first === undefined ? `${projects.length} Projects` : first.name;
+}
+
+/** The pard Project (ADR-0013) the issue is in; the tooltip names every one when there are several. */
+function ProjectPill({ projects }: { projects: readonly PardProject[] }) {
+  const [first] = projects;
+  if (first === undefined) return null;
+  return (
+    <Tooltip lines={projects.map((p) => ({ label: p.name }))}>
+      {(trigger) => (
+        <span className="pill row-pill row-project" data-own-hint {...trigger}>
+          {projects.length === 1 ? <ProjectIcon icon={first.icon} /> : <ProjectCubeIcon />}
+          <span className="pill-text">{projectText(projects)}</span>
+        </span>
+      )}
+    </Tooltip>
   );
 }
 
@@ -1410,8 +1455,7 @@ function PrBadge({ prs }: { prs: readonly LinkedPr[] }) {
       {(trigger) => (
         <span className="pill row-pill row-pr" data-own-hint {...trigger}>
           <PrStateIcon state={first.state} />
-          <span className="pill-text num">#{first.number}</span>
-          {prs.length > 1 && <span className="pill-text row-pr-more">+{prs.length - 1}</span>}
+          <span className="pill-text num">{prText(prs)}</span>
         </span>
       )}
     </Tooltip>

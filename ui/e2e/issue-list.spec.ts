@@ -7,6 +7,7 @@ import {
   milestoneView,
   mockIpc,
   openAllIssues,
+  pardProjectView,
   PARD_PLANNING,
   plannedView,
   planningView,
@@ -603,3 +604,132 @@ test("a group header folds its issues away and back, and the keys skip the folde
   await page.keyboard.press("k");
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
 });
+
+/** Two labels, a merged PR, two Projects; and a second issue with two merged PRs. */
+const PROPERTIES = {
+  ...EMPTY_SNAPSHOT,
+  issues: [
+    plannedView(1, "Agent hangs on the pending review", { status: ["In progress", "Started"] }, {
+      labels: [
+        { name: "Hub", color: "8b949e" },
+        { name: "Bug", color: "d73a4a" },
+      ],
+      assignees: [{ login: "octocat", avatar_url: AVATAR }],
+    }),
+    plannedView(2, "Demands: description grows", { status: ["Todo", "Planned"] }, {}),
+  ],
+  planning: [PARD_PLANNING],
+  pard_projects: [
+    pardProjectView("pp_haven", "Haven", ["kuxyy/pard"]),
+    pardProjectView("pp_all", "Everything", ["kuxyy/pard"]),
+  ],
+  pull_requests: [
+    prView(68, { state: "merged", group: null, closing_issue_ids: ["I_1"], merged_at: "2026-12-09T00:00:00Z" }),
+    prView(70, { state: "merged", group: null, closing_issue_ids: ["I_2"], merged_at: "2026-12-09T00:00:00Z" }),
+    prView(71, { state: "merged", group: null, closing_issue_ids: ["I_2"], merged_at: "2026-12-09T00:00:00Z" }),
+  ],
+};
+
+async function openProperties(page: Page, themeName = "Pard Dark") {
+  await mockIpc(page, {
+    app_info: APP_INFO,
+    appearance: { theme: themeName, ui_font: null, mono_font: null, themes: [] },
+    auth_state: true,
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
+    snapshot: PROPERTIES,
+    fetch: EMPTY_SNAPSHOT,
+  });
+  await page.goto("/");
+  await openAllIssues(page);
+  const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
+  await expect(row).toBeVisible();
+  return row;
+}
+
+/** Hovers a row's pills and waits until they have finished spreading. */
+async function spreadOut(row: Locator) {
+  await row.locator(".row-labels").hover();
+  await expect(row.locator(".row-label-stack .row-pill").nth(1)).toHaveCSS("margin-left", "4px");
+}
+
+test("a stacked row shows the PR number whole, and counts several PRs", async ({ page }) => {
+  const row = await openProperties(page);
+  await expect(row.locator(".row-labels.stacked")).toHaveCount(1);
+  await expect(row.locator(".row-label-stack .row-pr")).toHaveText("#68");
+  const text = row.locator(".row-label-stack .row-pr .pill-text");
+  expect(await text.evaluate((e) => e.scrollWidth - e.clientWidth)).toBe(0);
+  await expect(issues(page).locator('[data-key="kuxyy/pard#2"] .row-label-stack .row-pr')).toHaveText("2 PRs");
+});
+
+test("a row stacks its labels, PR and Project, and an open Project is not repeated on its rows", async ({ page }) => {
+  const row = await openProperties(page);
+  await expect(row.locator(".row-label-stack .row-pill")).toHaveText(["Hub", "Bug", "#68", "2 Projects"]);
+  await expect(row.locator(".row-label-stack .row-project svg")).toHaveCount(1);
+  await expect(row.locator(".row-assignees")).toHaveCount(1);
+  await page.locator(".sidebar").getByRole("button", { name: "Haven" }).click();
+  await expect(issues(page).locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
+  await expect(issues(page).locator(".row-label-stack .row-project")).toHaveCount(0);
+});
+
+test("every pill has a tooltip: the label, the PR with its title and state, the Project names", async ({ page }) => {
+  const row = await openProperties(page);
+  // Spread first, so the pills hold still under the pointer while it moves from one to the next.
+  await spreadOut(row);
+  const tip = (target: Locator, text: string) =>
+    expect(async () => {
+      await target.hover();
+      await expect(page.getByRole("tooltip")).toHaveText(text, { timeout: 1500 });
+    }).toPass();
+  await tip(row.locator(".row-label-stack .row-label").first(), "Hub");
+  await tip(row.locator(".row-label-stack .row-pr"), "#68 PR 68 (Merged)");
+  await tip(row.locator(".row-label-stack .row-project"), "HavenEverything");
+  const second = issues(page).locator('[data-key="kuxyy/pard#2"]');
+  await spreadOut(second);
+  await tip(second.locator(".row-label-stack .row-pr"), "#70 PR 70 (Merged)#71 PR 71 (Merged)");
+});
+
+test("the pills spread over a longer, differently eased transition than they close with", async ({ page }) => {
+  const row = await openProperties(page);
+  const pill = row.locator(".row-label-stack .row-pill").nth(1);
+  const style = (name: "transitionDuration" | "transitionTimingFunction") =>
+    pill.evaluate((e, name) => getComputedStyle(e)[name], name);
+  const token = (name: string) =>
+    page.evaluate((name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim(), name);
+  const seconds = async (name: string) => `${parseFloat(await token(name)) / 1000}s`;
+  const [slow, spread] = [await seconds("--speed-slow"), await seconds("--duration-spread-out")];
+  expect(await style("transitionDuration")).toBe(`${slow}, ${slow}`);
+  const closing = await style("transitionTimingFunction");
+  await row.locator(".row-labels").hover();
+  expect(await style("transitionDuration")).toBe(`${spread}, ${spread}`);
+  expect(parseFloat(spread)).toBeGreaterThan(parseFloat(slow));
+  expect(await style("transitionTimingFunction")).not.toBe(closing);
+});
+
+test("a pill is a raised layer: the control shadow, each later one painted over the one before", async ({ page }) => {
+  const row = await openProperties(page);
+  const pills = row.locator(".row-label-stack .row-pill");
+  const control = await page.evaluate(() => {
+    const probe = document.body.appendChild(document.createElement("span"));
+    probe.style.boxShadow = "var(--shadow-control)";
+    const shadow = getComputedStyle(probe).boxShadow;
+    probe.remove();
+    return shadow;
+  });
+  expect(control).not.toBe("none");
+  for (const index of [0, 1, 2, 3]) await expect(pills.nth(index)).toHaveCSS("box-shadow", control);
+  const [hub, bug] = [await boxOf(pills.nth(0)), await boxOf(pills.nth(1))];
+  expect(bug.x).toBeLessThan(hub.x + hub.width);
+  expect(await pillAt(page, bug.x + 2, bug.y + bug.height / 2)).toBe("Bug");
+});
+
+for (const [kind, themeName] of [["dark", "Pard Dark"], ["light", "Gruvbox Light"]] as const) {
+  test(`row pills, stacked and spread, in the ${kind} theme`, async ({ page }) => {
+    const row = await openProperties(page, themeName);
+    await page.mouse.move(0, 0);
+    await snap(page, `test-results/row-${kind}-stacked.png`);
+    await spreadOut(row);
+    await expect(row.locator(".row-label-stack .row-pr")).toBeVisible();
+    await snap(page, `test-results/row-${kind}-spread.png`);
+  });
+}

@@ -11,6 +11,7 @@
   --speed-slow: 350ms;
   --ease-out-quad: cubic-bezier(0.25, 0.46, 0.45, 0.94);
   --ease-out-cubic: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --ease-in-out-quad: cubic-bezier(0.455, 0.03, 0.515, 0.955);
 
   /* Motion: springs, sampled as linear() curves */
   --ease-spring-enter: linear(
@@ -51,6 +52,7 @@
   --duration-pulse: 1.8s; /* one breath of a waiting icon */
   --duration-glow-out: 450ms; /* a selection dims back over this; it lights up over --speed-quick */
   --duration-wheel: 200ms;
+  --duration-spread-out: 550ms; /* an issue row's pills spread apart over this; they close over --speed-slow */
   --duration-nav-in: 140ms; /* a sidebar item lights up (hover, current) over this */
   --duration-nav-out: 240ms; /* and eases back out over this, the quiet half of the pair */
   --ease-pulse: cubic-bezier(0.42, 0, 0.58, 1); /* there and back, for the pulse */
