@@ -105,7 +105,13 @@ function monthStartOnOrBefore(day: number): number {
   return Math.floor(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) / MS_DAY);
 }
 
-/** The axis that holds every day in `days` and `today`, with room on both sides. */
+/**
+ * How far the axis reaches from today, in days: a year back and two ahead (owner, 2026-12-18). A
+ * date further out sits pinned at the axis's edge (`onAxis`), still worded with its own date.
+ */
+export const AXIS_REACH = { past: 365, future: 730 } as const;
+
+/** The axis that holds every day in `days` and `today`, with room on both sides, within `AXIS_REACH`. */
 export function axisFor(days: readonly number[], today: number, scale: TimelineScale): Axis {
   let min = today;
   let max = today;
@@ -113,11 +119,20 @@ export function axisFor(days: readonly number[], today: number, scale: TimelineS
     if (day < min) min = day;
     if (day > max) max = day;
   }
+  min = Math.max(min, today - AXIS_REACH.past);
+  max = Math.min(max, today + AXIS_REACH.future);
   const pad = scale === "week" ? 14 : 45;
   const startDay = scale === "week" ? mondayOnOrBefore(min - pad) : monthStartOnOrBefore(min - pad);
   const endDay = max + pad;
   const dayPx = DAY_PX[scale];
   return { startDay, endDay, dayPx, width: (endDay - startDay + 1) * dayPx, scale };
+}
+
+/** Where `day` is drawn: itself when the axis holds it, else the axis's nearest edge. */
+export function onAxis(axis: Axis, day: number): { day: number; beyond: "before" | "after" | null } {
+  if (day < axis.startDay) return { day: axis.startDay, beyond: "before" };
+  if (day > axis.endDay) return { day: axis.endDay, beyond: "after" };
+  return { day, beyond: null };
 }
 
 /** Where a day starts, in px from the axis's left edge. */

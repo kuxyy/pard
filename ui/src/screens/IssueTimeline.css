@@ -217,8 +217,30 @@
   line-height: var(--type-meta-line);
 }
 
+/*
+ * An overdue date is always before today, so its words go on the dot's left: they never cross the
+ * today line. A date pinned at the axis's start does the same, its words reading inward.
+ */
 .tl-point.overdue .tl-point-text {
+  right: 100%;
+  left: auto;
+  padding-right: 4px;
+  padding-left: 0;
   color: var(--danger);
+}
+
+.tl-point.beyond-before .tl-point-text {
+  right: auto;
+  left: 100%;
+  padding-right: 0;
+  padding-left: 4px;
+}
+
+.tl-point.beyond-after .tl-point-text {
+  right: 100%;
+  left: auto;
+  padding-right: 4px;
+  padding-left: 0;
 }
 
 /* A group header keeps its toggle in view; its quiet `+` has no place in a row of days. */

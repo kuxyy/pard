@@ -6,6 +6,7 @@ import { dueText, type StatusTone } from "./planning.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import {
   centerOf,
+  onAxis,
   isoOfDay,
   LABEL_WIDTH,
   monthTicks,
@@ -157,6 +158,7 @@ export function TimelineRow({
   const dueIso = due === null ? null : isoOfDay(due.day);
   const dueWords = dueIso === null ? null : dueText(dueIso, now);
   const state = issue.state === "Closed" ? "closed" : due !== null && due.day < today ? "overdue" : "open";
+  const placed = due === null ? null : onAxis(axis, due.day);
   return (
     <div
       id={id}
@@ -210,10 +212,10 @@ export function TimelineRow({
           <Tooltip label={`${due.title} · ${dueWords}`}>
             {(trigger) => (
               <span
-                className={`tl-point ${state}`}
+                className={`tl-point ${state}${placed?.beyond ? ` beyond-${placed.beyond}` : ""}`}
                 data-testid="timeline-point"
                 data-day={dueIso}
-                style={{ left: xOf(axis, due.day), width: axis.dayPx }}
+                style={{ left: xOf(axis, placed?.day ?? due.day), width: axis.dayPx }}
                 {...trigger}
               >
                 <span className="tl-dot" />

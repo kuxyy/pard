@@ -5,6 +5,7 @@ import { issue, milestone, planned, planningStore, repoPlanning } from "../test/
 import { listIssues } from "./issue-list.ts";
 import { statusEntries } from "./planning.ts";
 import {
+  AXIS_REACH,
   axisFor,
   centerOf,
   dayOf,
@@ -16,6 +17,7 @@ import {
   milestoneMarks,
   monthTicks,
   NO_DATES,
+  onAxis,
   scrollToDay,
   timelineRows,
   weekTicks,
@@ -140,4 +142,17 @@ test("milestone marks: each dated milestone of the issues shown once, by date", 
     [["Dec cycle", "2026-12-20"], ["Jan cycle", "2027-01-15"]],
   );
   assert.deepEqual(milestoneMarks(items.filter((i) => i.issue.number === 4), dues), []);
+});
+
+test("the axis reaches a year back and two ahead; a date beyond sits pinned at the nearest edge", () => {
+  const today = D("2026-12-18");
+  const far = axisFor([D("1990-01-01"), D("2099-06-01")], today, "week");
+  assert.ok(far.startDay >= today - AXIS_REACH.past - 30, "the start stays within a year and its padding");
+  assert.ok(far.endDay <= today + AXIS_REACH.future + 30, "the end stays within two years and its padding");
+  assert.deepEqual(onAxis(far, D("2099-06-01")), { day: far.endDay, beyond: "after" });
+  assert.deepEqual(onAxis(far, D("1990-01-01")), { day: far.startDay, beyond: "before" });
+  assert.deepEqual(onAxis(far, today), { day: today, beyond: null });
+  // Dates within reach still set the axis as before.
+  const near = axisFor([D("2027-03-01")], today, "week");
+  assert.ok(near.endDay >= D("2027-03-01"));
 });

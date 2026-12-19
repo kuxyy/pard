@@ -345,11 +345,13 @@ export function IssueList({
     () => (isTimeline ? timelineRows(shown, entries, dues, collapsed) : buildRows(shown, entries, collapsed)),
     [isTimeline, shown, entries, dues, collapsed],
   );
-  const marks = useMemo(() => (isTimeline ? milestoneMarks(shown, dues) : []), [isTimeline, shown, dues]);
+  const dated = useMemo(() => (isTimeline ? milestoneMarks(shown, dues) : []), [isTimeline, shown, dues]);
   const axis = useMemo(
-    () => axisFor(marks.map((m) => m.day), today, scale),
-    [marks, today, scale],
+    () => axisFor(dated.map((m) => m.day), today, scale),
+    [dated, today, scale],
   );
+  // A milestone beyond the axis's reach has no flag; its issues sit pinned at the edge.
+  const marks = useMemo(() => dated.filter((m) => m.day >= axis.startDay && m.day <= axis.endDay), [dated, axis]);
   const linkedPrs = useMemo(() => linkedPrsByIssue(store.pullRequests), [store.pullRequests]);
   const toggleGroup = useCallback((name: string) => {
     setCollapsed((prev) => {

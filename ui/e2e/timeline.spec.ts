@@ -131,6 +131,35 @@ test("with dates far in the past the axis still opens on today, and zooming out 
   await expect.poll(inView).toBe(true);
 });
 
+test("an overdue date is worded on the dot's left, clear of the today line", async ({ page }) => {
+  await openTimeline(page);
+  const words = point(page, 6).locator(".tl-point-text");
+  const dot = point(page, 6).locator(".tl-dot");
+  const today = (await page.getByTestId("timeline-today").boundingBox())?.x ?? Number.NaN;
+  const text = await words.boundingBox();
+  const mark = await dot.boundingBox();
+  expect((text?.x ?? 0) + (text?.width ?? 0)).toBeLessThanOrEqual((mark?.x ?? 0) + 1);
+  expect((text?.x ?? 0) + (text?.width ?? 0)).toBeLessThan(today);
+  // A date to come keeps its words on the right.
+  const next = await point(page, 1).locator(".tl-point-text").boundingBox();
+  expect(next?.x ?? 0).toBeGreaterThan((await point(page, 1).locator(".tl-dot").boundingBox())?.x ?? 0);
+});
+
+test("a milestone far ahead does not stretch the axis: its issue sits pinned at the end, with its own date", async ({ page }) => {
+  const far = {
+    ...SNAPSHOT,
+    milestones: [...SNAPSHOT.milestones, milestoneView("kuxyy/pard", 5, "Someday far", "2099-06-01")],
+    issues: [...SNAPSHOT.issues, plannedView(7, "Far ahead", { status: ["Todo", "Planned"], milestone: [5, "Someday far"] }, { updated_at: "2026-12-03T12:00:00Z" })],
+  };
+  await openTimeline(page, far);
+  // Two years at 24 px a day, plus padding: far less than the ~73 years to 2099.
+  const width = await page.locator(".tl-header").evaluate((el) => el.getBoundingClientRect().width);
+  expect(width).toBeLessThan(800 * 24);
+  await expect(point(page, 7)).toHaveClass(/beyond-after/);
+  await expect(point(page, 7)).toHaveAttribute("data-day", "2099-06-01");
+  await expect(page.locator(".tl-flag-text")).not.toContainText(["Someday far"]);
+});
+
 test("rows are grouped as the list, and the issues with no date are in a last group, No dates", async ({ page }) => {
   await openTimeline(page);
   await expect(groups(page)).toHaveText(["Todo", "In progress", "No dates"]);
