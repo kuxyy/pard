@@ -1059,7 +1059,7 @@ mod changed_tests {
     #[test]
     fn every_id_list_is_named_once_by_the_table_and_reaches_all_four_methods() {
         let lists: Vec<Entity> = Changed::default().lists().map(|(e, _)| e).collect();
-        assert_eq!(lists.len(), 17, "one list per entity");
+        assert_eq!(lists.len(), 18, "one list per entity");
         let distinct: std::collections::HashSet<Entity> = lists.iter().copied().collect();
         assert_eq!(distinct.len(), lists.len(), "no entity has two lists");
 

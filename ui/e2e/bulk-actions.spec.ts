@@ -405,7 +405,7 @@ test("the hint opens at the resting pointer, after its longer delay and never in
   const tooltip = hint(page);
 
   // Right after a tooltip, where a neighbouring one would come at once.
-  await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Inbox" }).hover();
+  await page.locator(".sidebar").getByRole("button", { name: "Inbox" }).hover();
   await page.clock.runFor(500);
   await expect(page.getByRole("tooltip")).toContainText("Inbox");
 

@@ -85,10 +85,17 @@ export async function probe(args: { ui: string; mono: string; monoPlaces: string
     }
     return w;
   };
-  /** Whether `family` painted `text`: its own metrics show against both fallbacks. */
-  const painted = (style: CSSStyleDeclaration, family: string, text: string) =>
-    width(style, `"${family}", monospace`, text) !== width(style, "monospace", text) ||
-    width(style, `"${family}", serif`, text) !== width(style, "serif", text);
+  /** Whether `family` painted `text`: its own metrics show against the generic fallbacks. */
+  const painted = (style: CSSStyleDeclaration, family: string, text: string) => {
+    // Repeat a single-character probe so sub-pixel differences do not round to the same integer
+    // width as a system fallback on WebKit (e.g. "o" in Inter Variable vs DejaVu).
+    const sample = [...text].length === 1 ? text.repeat(10) : text;
+    return (
+      width(style, `"${family}", monospace`, sample) !== width(style, "monospace", sample) ||
+      width(style, `"${family}", serif`, sample) !== width(style, "serif", sample) ||
+      width(style, `"${family}", sans-serif`, sample) !== width(style, "sans-serif", sample)
+    );
+  };
 
   for (const el of document.body.querySelectorAll("*")) {
     if (["SCRIPT", "STYLE", "NOSCRIPT"].includes(el.tagName) || el === bench || bench.contains(el)) continue;
