@@ -11,19 +11,29 @@
 
 A keyboard-first GitHub client for developers with taste. Issues, pull requests, Actions and releases, with no setup: sign in, choose repositories, work. Free and without limits. Your data stays on GitHub; the app keeps only a cache and its own state on disk.
 
-## Current status
+## Install
 
-pard is under active development and has no release yet. What works today:
+Download the latest build from [Releases](https://github.com/kuxyy/pard/releases/latest):
 
-- GitHub sign-in with the device flow (token stored in the OS keychain) and a local SQLite cache.
-- Issue list and board grouped by status, with filters, bulk edits, a command palette and everything on the keyboard.
-- Optimistic writes through a persistent queue: the screen changes at once and GitHub confirms later.
-- Pull requests with checks and reviews, Actions runs, releases and an inbox.
+| System | File | First launch |
+|---|---|---|
+| Linux | `.AppImage` (updates itself) or `.deb` | Make the AppImage executable (`chmod +x`) and run it. |
+| macOS (Apple silicon) | `.dmg` | Drag pard to Applications, then run `xattr -dr com.apple.quarantine /Applications/pard.app` once: the app is not notarized yet. |
+| Windows | `_x64-setup.exe` | Installs for your user, no admin needed. If SmartScreen warns, choose **More info › Run anyway**: the installer is not code-signed yet. |
+
+pard checks for a newer version at start and every few hours. When one is out, an **Update** button shows at the foot of the sidebar: it installs the update and restarts (macOS, Windows, AppImage), or opens the release page (`.deb`). Every update is signed and checked before it runs.
+
+Sign in with your GitHub account in the app. The token is kept in the OS keychain; your data stays on GitHub.
+
+## What works
+
+- Issue list, board, timeline and split views grouped by status, with filters, saved views, bulk edits, a command palette and everything on the keyboard.
+- Planning on the issue itself (status, priority, estimate, milestone) and pard projects that group issues across repositories.
+- Optimistic writes through a persistent queue: the screen changes at once and GitHub confirms later. Create, edit, close, comment on and delete issues.
+- Pull requests with checks and reviews, Actions runs, releases and an inbox for GitHub notifications.
 - Generated and custom themes.
 
-In progress: planning on the issue itself and pard projects ([milestone 12](docs/roadmap/12-planning-and-projects.md)).
-
-See [progress.md](progress.md) for the latest development status, the [roadmap](docs/roadmap/README.md) for milestones, and [docs/README.md](docs/README.md) for the product and technical documentation.
+pard is in early development: see [progress.md](progress.md) for the current status, the [roadmap](docs/roadmap/README.md) for milestones, and [docs/README.md](docs/README.md) for the product and technical documentation.
 
 ## Running locally
 
