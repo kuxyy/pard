@@ -204,16 +204,15 @@ test("at 950 px the timeline fits the window and keeps its keys", async ({ page 
   await expect(active(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
 });
 
-const shots = process.env.VIEW_SHOTS;
 for (const [name, size] of [["wide", { width: 1500, height: 900 }], ["950", { width: 950, height: 1042 }]] as const) {
   test(`picture: the timeline at ${name}`, async ({ page }) => {
-    test.skip(shots === undefined, "review pictures: set VIEW_SHOTS to a folder");
+    test.skip(process.env.E2E_SCREENSHOTS !== "1", "review pictures: set E2E_SCREENSHOTS=1");
     const dark = THEMES.find((t) => t.kind === "dark");
     await page.setViewportSize(size);
     await start(page, SNAPSHOT, dark?.name);
     await timelineButton(page).click();
     await expect(issues(page)).toHaveClass(/timeline/);
     await page.keyboard.press("j");
-    await page.screenshot({ path: `${shots}/view-timeline-${name}.png` });
+    await page.screenshot({ path: test.info().outputPath(`view-timeline-${name}.png`) });
   });
 }

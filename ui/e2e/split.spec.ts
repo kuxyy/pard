@@ -150,22 +150,21 @@ test("resizing from narrow to wide brings the second pane in and keeps the focus
   await expect(active(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
 });
 
-const shots = process.env.VIEW_SHOTS;
 for (const [name, size] of [["wide", { width: 1500, height: 900 }], ["950", { width: 950, height: 1042 }]] as const) {
   test(`picture: the split at ${name}`, async ({ page }) => {
-    test.skip(shots === undefined, "review pictures: set VIEW_SHOTS to a folder");
+    test.skip(process.env.E2E_SCREENSHOTS !== "1", "review pictures: set E2E_SCREENSHOTS=1");
     const dark = THEMES.find((t) => t.kind === "dark");
     await start(page, size, SNAPSHOT, dark?.name);
     await splitButton(page).click();
     await page.keyboard.press("j");
     if (size.width > 1000) await expect(page.locator(".issue-detail")).toHaveAttribute("aria-label", "Issue kuxyy/pard#2");
     else await expect(active(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
-    await page.screenshot({ path: `${shots}/view-split-${name}.png` });
+    await page.screenshot({ path: test.info().outputPath(`view-split-${name}.png`) });
     if (size.width <= 1000) {
       // One pane at a time: Enter shows the issue alone.
       await page.keyboard.press("Enter");
       await expect(page.locator(".issue-detail")).toBeVisible();
-      await page.screenshot({ path: `${shots}/view-split-${name}-detail.png` });
+      await page.screenshot({ path: test.info().outputPath(`view-split-${name}-detail.png`) });
     }
   });
 }
