@@ -481,3 +481,40 @@ test("issue text keeps the same pixels across native scroll steps", async ({ pag
     expect(await pane.evaluate((el) => el.scrollTop)).toBe(top);
   }
 });
+
+test.describe("Linux WebKit wheel motion", () => {
+  test.use({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 Version/60.5 Safari/605.1.15" });
+
+  test("wheel steps overlap without jumps and fine input stays native", async ({ page }) => {
+    const issue = PAGES.find((p) => p.name === "issue");
+    if (!issue) throw new Error("Missing issue fixture");
+    const time = new Date("2026-12-18T12:00:00Z");
+    await page.clock.install({ time });
+    await issue.open(page);
+    const pane = page.locator(issue.scroller);
+    await page.evaluate(() => document.fonts.ready);
+    await expect(pane.locator(".markdown p").first()).toBeVisible();
+    await page.clock.pauseAt(new Date(time.getTime() + 60000));
+    const wheel = (deltaY: number) => pane.evaluate((el, deltaY) => {
+      const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY });
+      Object.defineProperty(event, "wheelDeltaY", { value: Math.round(-deltaY * 120 / 102) });
+      return el.dispatchEvent(event);
+    }, deltaY);
+    const top = () => pane.evaluate((el) => el.scrollTop);
+    await pane.evaluate((el) => { el.scrollTop = 0; });
+    expect(await wheel(-45.9)).toBe(true);
+    expect(await wheel(45.9)).toBe(false);
+    await page.clock.runFor(64);
+    expect(await top()).toBeGreaterThan(0);
+    expect(await top()).toBeLessThan(13);
+    expect(await wheel(45.9)).toBe(false);
+    await page.clock.runFor(80);
+    expect(await top()).toBeGreaterThan(36);
+    expect(await top()).toBeLessThan(54);
+    await page.clock.runFor(160);
+    expect(await top()).toBe(72);
+    expect(await wheel(3)).toBe(true);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    expect(await wheel(45.9)).toBe(true);
+  });
+});

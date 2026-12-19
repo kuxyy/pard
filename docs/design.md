@@ -278,7 +278,7 @@ Anything selected (the focused or checked issue row, a board card, a checked Inb
 
 ## Motion
 
-Reading panes use native scrolling. An opaque panel background and `will-change: scroll-position` let the browser prepare the text for scrolling without a JavaScript animation.
+On Linux WebKit, vertical mouse wheel steps ease over `--duration-wheel` (200 ms). Each contributes its own smoothstep curve, so a burst stays continuous. Reversing direction cancels the pending movement. Fine input, horizontal gestures, modifiers and reduced motion use native scrolling. Reading panes use an opaque panel background and `will-change: scroll-position`.
 
 Times and easings are tokens in `scale.css` (`--speed-*`, `--duration-*`, `--delay-*`, `--ease-*`, and the `--scale-from-*` a surface grows from); ESLint `pard/no-literal-motion` flags a literal one. The `--ease-spring-*` curves are springs sampled as `linear()`, with a cubic-bezier fallback. The shared recipes are in `ui/src/base.css` ("Surfaces and motion"); a component takes a class and, to leave with motion, `data-state` with `use-presence.ts`.
 

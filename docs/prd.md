@@ -4,7 +4,7 @@ What the product is and does, who it is for and what is left out. How it is buil
 
 Name: `pard`, for now, with the header "less noise. more progress." The subheader is "Plan your work. See what needs you next. A keyboard-first GitHub client for developers who work with coding agents." The logo and the app icon, alpha, are in `assets/brand/`. The repository is `kuxyy/pard`.
 
-Reading and navigation use native scrolling, including wheel and trackpad gestures. Rendering targets the current display's refresh rate as the window moves between monitors.
+Reading and navigation follow the active display's refresh rate. On Linux, wheel steps overlap smoothly. Fine gestures and reduced motion keep the platform behavior.
 
 ## Problem
 
