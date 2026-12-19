@@ -22,6 +22,12 @@ export const NO_SELECTION: SelectionState = {
   rangeBase: EMPTY_SET,
 };
 
+/** Every key of `keys` selected, with `anchor` as the Shift anchor (select all). */
+export function selectAll(keys: readonly string[], anchor: string | null): SelectionState {
+  const all = new Set(keys);
+  return { keys: all, anchor, rangeBase: all };
+}
+
 /** Clears all selected issues and the Shift anchor. */
 export function clearSelection(): SelectionState {
   return NO_SELECTION;
@@ -57,7 +63,19 @@ export function extendSelection(
   fallbackAnchor: string | null,
   targetKey: string,
 ): SelectionState {
-  const ordered = issueKeysInRows(rows);
+  return extendSelectionOver(state, issueKeysInRows(rows), fallbackAnchor, targetKey);
+}
+
+/**
+ * `extendSelection` over a plain list of keys in display order: the Inbox has no group headers,
+ * so it hands its rows' keys directly.
+ */
+export function extendSelectionOver(
+  state: SelectionState,
+  ordered: readonly string[],
+  fallbackAnchor: string | null,
+  targetKey: string,
+): SelectionState {
   const targetAt = ordered.indexOf(targetKey);
   if (targetAt === -1) return state;
 
