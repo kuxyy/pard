@@ -261,13 +261,17 @@ async function boxOf(locator: Locator) {
 async function boxesUnderCard(target: Locator) {
   return target.evaluate((element) => {
     const boxes: string[] = [];
+    // A pane painted in the card's own color (an opaque layer for smooth scrolling) draws no box.
+    const card = element.closest(".app-main");
+    const cardColor = card === null ? "" : getComputedStyle(card).backgroundColor;
     let node = element.parentElement;
     for (; node !== null && !node.classList.contains("app-content"); node = node.parentElement) {
       const style = getComputedStyle(node);
       // A left edge alone is a divider between two panes, not a box.
       const bordered = [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth]
         .some((width) => parseFloat(width) > 0);
-      if (bordered || style.backgroundColor !== "rgba(0, 0, 0, 0)") boxes.push(node.className);
+      const filled = style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== cardColor;
+      if (bordered || filled) boxes.push(node.className);
     }
     // Failing to reach the card would pass the check for nothing.
     if (node === null) throw new Error("the page card was not found");
