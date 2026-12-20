@@ -1,7 +1,7 @@
 import "./Views.css";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { IssuesIcon, PinIcon, ViewsIcon } from "../icons/NavIcons.tsx";
-import { ProjectIcon } from "../icons/ProjectIcons.tsx";
+import { IssuesIcon, PinIcon } from "../icons/NavIcons.tsx";
+import { ProjectIcon, SavedViewIcon } from "../icons/ProjectIcons.tsx";
 import { isTyping } from "../shortcuts/go.ts";
 import { hint } from "../shortcuts/hint-store.ts";
 import { useHints } from "../shortcuts/Keys.tsx";
@@ -212,7 +212,7 @@ export function Views({
                         }}
                       >
                         <span className="views-row-icon">
-                          <ViewsIcon />
+                          <SavedViewIcon icon={view.icon} />
                         </span>
                         <span className="views-row-main">
                           <span className="views-row-name">{view.name}</span>

@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { EMPTY_SNAPSHOT, issueView, mockIpc, pardProjectView } from "./tauri-mock.ts";
+import { chooseView, viewButton } from "./select.ts";
+import { settled } from "./motion.ts";
 
 /** Review pictures only with `E2E_SCREENSHOTS=1`, kept in the test's own output folder. */
 async function shot(page: Page, name: string, clip?: { x: number; y: number; width: number; height: number }) {
@@ -92,48 +94,56 @@ test("the pull request list takes the whole page while none is open", async ({ p
   await shot(page, "narrow-pull-requests.png");
 });
 
-test("the List/Board switch sits beside the repositories menu on one line", async ({ page }) => {
+test("in a narrow window the filter bar is one line, with the view button at its right", async ({ page }) => {
   await start(page);
-  const repos = await box(page.getByRole("combobox", { name: "Filter by repository" }));
-  const sw = await box(page.getByRole("group", { name: "View" }));
+  const filter = await box(page.getByRole("button", { name: "Filter", exact: true }));
+  const view = await box(viewButton(page));
+  const bar = page.locator(".issue-list .filters");
+  const barBox = await box(bar);
   await shot(page, "narrow-all-issues.png", { x: 0, y: 0, width: 950, height: 200 });
-  expect(Math.abs(sw.y + sw.height / 2 - (repos.y + repos.height / 2))).toBeLessThan(4);
-  expect(sw.x).toBeGreaterThan(repos.x + repos.width - 1);
-  await shot(page, "narrow-all-issues.png", { x: 0, y: 0, width: 950, height: 200 });
+  // One line: the view button sits level with the filter icon, to its right, and there is no
+  // Display button any more (its choice is in the view menu).
+  expect(Math.abs(view.y + view.height / 2 - (filter.y + filter.height / 2))).toBeLessThan(2);
+  expect(view.x).toBeGreaterThan(filter.x);
+  await expect(page.getByRole("button", { name: "Display" })).toHaveCount(0);
+  // Pushed to the right edge, with only the count after it.
+  expect(barBox.x + barBox.width - (view.x + view.width)).toBeLessThan(60);
+  expect(await bar.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
 });
 
-test("All issues and a project page draw the same view switcher", async ({ page }) => {
+test("All issues and a project page draw the same view button", async ({ page }) => {
   await start(page);
-  const switcher = page.getByRole("group", { name: "View" });
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("All issues");
-  const all = await switcher.evaluate((el) => el.outerHTML);
+  const all = await viewButton(page).evaluate((el) => el.outerHTML);
+  await viewButton(page).click();
+  await expect(page.getByRole("menu", { name: "View" }).getByRole("group", { name: "Layout" }).getByRole("menuitemradio")).toHaveText(["List", "Board", "Timeline", "Split"]);
+  await settled(page.getByRole("menu", { name: "View" }));
+  await shot(page, "view-menu.png", { x: 450, y: 40, width: 500, height: 340 });
+  await page.keyboard.press("Escape");
   await page.locator(".sidebar").getByRole("group", { name: "Backend" }).getByRole("button", { name: "Issues" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Backend");
-  expect(await switcher.evaluate((el) => el.outerHTML)).toBe(all);
-  await expect(switcher.getByRole("button")).toHaveText(["List", "Board", "Timeline", "Split"]);
-  const sw = await box(switcher);
-  const filters = await box(page.locator(".filters"));
-  expect(sw.y).toBeLessThan(filters.y + filters.height);
+  expect(await viewButton(page).evaluate((el) => el.outerHTML)).toBe(all);
   await shot(page, "narrow-project.png", { x: 0, y: 0, width: 950, height: 200 });
 });
 
-test("the view switch changes the view: Board then List, on All issues and on a project page", async ({ page }) => {
+test("the view menu changes the view: Board then List, on All issues and on a project page, and the keys work in it", async ({ page }) => {
   await start(page);
-  const switcher = page.getByRole("group", { name: "View" });
-  const pressed = (name: string) => switcher.getByRole("button", { name, exact: true });
   const flip = async (title: string) => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
     await expect(page.getByRole("listbox", { name: "Issues", exact: true })).toBeVisible();
-    await expect(pressed("List")).toHaveAttribute("aria-pressed", "true");
-    await pressed("Board").click();
+    await expect(viewButton(page)).toHaveAccessibleName("View: List");
+    await chooseView(page, "Board");
     await expect(page.getByRole("listbox", { name: "Issues board" })).toBeVisible();
     await expect(page.getByRole("listbox", { name: "Issues", exact: true })).toHaveCount(0);
-    await expect(pressed("Board")).toHaveAttribute("aria-pressed", "true");
-    await expect(pressed("List")).toHaveAttribute("aria-pressed", "false");
-    await pressed("List").click();
+    // By keyboard: open with Enter, down once from Board is Timeline, up twice is List.
+    await viewButton(page).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("menuitemradio", { name: "Board" })).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Enter");
+    await expect(viewButton(page)).toHaveAccessibleName("View: List");
     await expect(page.getByRole("listbox", { name: "Issues", exact: true })).toBeVisible();
     await expect(page.getByRole("listbox", { name: "Issues board" })).toHaveCount(0);
-    await expect(pressed("List")).toHaveAttribute("aria-pressed", "true");
   };
   await flip("All issues");
   await page.locator(".sidebar").getByRole("group", { name: "Backend" }).getByRole("button", { name: "Issues" }).click();

@@ -14,30 +14,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::Timestamp;
 use crate::db::{DbError, Writer};
+use crate::icon_name::IconName;
 use crate::ids::IdGenerator;
 use crate::model::RepoRef;
 use crate::replica::Changed;
 
 /// The longest name a project can have, in characters.
 pub const NAME_MAX_CHARS: usize = 80;
-
-/// The icon a project is drawn with: a closed set of plain names the UI maps to drawings.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ProjectIcon {
-    #[default]
-    Cube,
-    Rocket,
-    Bolt,
-    Bug,
-    Book,
-    Globe,
-    Terminal,
-    Palette,
-    Wrench,
-    Flask,
-    Star,
-    Heart,
-}
 
 /// What a project holds from one repository: all of it, or only the issues with one label.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +34,7 @@ pub struct ProjectSource {
 pub struct PardProject {
     pub id: String,
     pub name: String,
-    pub icon: ProjectIcon,
+    pub icon: IconName,
     pub sources: Vec<ProjectSource>,
 }
 
@@ -61,7 +44,7 @@ pub struct PardProject {
 pub struct PardProjectDraft {
     pub id: Option<String>,
     pub name: String,
-    pub icon: ProjectIcon,
+    pub icon: IconName,
     pub sources: Vec<ProjectSource>,
 }
 
@@ -69,49 +52,6 @@ pub struct PardProjectDraft {
 pub struct Saved {
     pub id: String,
     pub changed: Changed,
-}
-
-impl ProjectIcon {
-    pub const ALL: [ProjectIcon; 12] = [
-        ProjectIcon::Cube,
-        ProjectIcon::Rocket,
-        ProjectIcon::Bolt,
-        ProjectIcon::Bug,
-        ProjectIcon::Book,
-        ProjectIcon::Globe,
-        ProjectIcon::Terminal,
-        ProjectIcon::Palette,
-        ProjectIcon::Wrench,
-        ProjectIcon::Flask,
-        ProjectIcon::Star,
-        ProjectIcon::Heart,
-    ];
-
-    /// The plain name kept in `state.db` and sent to the UI.
-    pub fn name(self) -> &'static str {
-        match self {
-            ProjectIcon::Cube => "Cube",
-            ProjectIcon::Rocket => "Rocket",
-            ProjectIcon::Bolt => "Bolt",
-            ProjectIcon::Bug => "Bug",
-            ProjectIcon::Book => "Book",
-            ProjectIcon::Globe => "Globe",
-            ProjectIcon::Terminal => "Terminal",
-            ProjectIcon::Palette => "Palette",
-            ProjectIcon::Wrench => "Wrench",
-            ProjectIcon::Flask => "Flask",
-            ProjectIcon::Star => "Star",
-            ProjectIcon::Heart => "Heart",
-        }
-    }
-
-    /// The icon a stored name stands for; one this build does not know reads as the cube.
-    pub fn from_name(name: &str) -> ProjectIcon {
-        ProjectIcon::ALL
-            .into_iter()
-            .find(|icon| icon.name() == name)
-            .unwrap_or_default()
-    }
 }
 
 /// Why a pard project was not saved, deleted or reordered. Nothing was stored. The messages are
@@ -179,7 +119,7 @@ pub(crate) fn live_projects(c: &Connection) -> rusqlite::Result<Vec<PardProject>
             Ok(PardProject {
                 id: r.get(0)?,
                 name: r.get(1)?,
-                icon: ProjectIcon::from_name(&r.get::<_, String>(2)?),
+                icon: IconName::project(&r.get::<_, String>(2)?),
                 sources: Vec::new(),
             })
         })?
@@ -280,7 +220,7 @@ fn save_in(
             tx.execute(
                 "UPDATE pard_project SET name = ?2, icon = ?3,
                      updated_at = max(?4, updated_at + 1) WHERE id = ?1",
-                params![p.id, name, draft.icon.name(), now],
+                params![p.id, name, draft.icon.as_str(), now],
             )?;
             tx.execute(
                 "DELETE FROM pard_project_source WHERE project_id = ?1",
@@ -294,7 +234,7 @@ fn save_in(
                 "INSERT INTO pard_project (id, name, icon, position, updated_at)
                  VALUES (?1, ?2, ?3,
                          (SELECT COALESCE(MAX(position) + 1, 0) FROM pard_project), ?4)",
-                params![id, name, draft.icon.name(), now],
+                params![id, name, draft.icon.as_str(), now],
             )?;
             touch_order(&tx, now)?;
             id

@@ -44,3 +44,31 @@
   flex: none;
   display: block;
 }
+
+/* The view menu: the four views, a line, then the priority icons row split in two halves. */
+.view-menu-panel .menu-separator {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border-subtle);
+}
+
+.view-menu-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.view-menu-half {
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 6px;
+}
+
+/* The half that is on, at rest; the keyboard or the pointer still takes the menu's hover. */
+.view-menu-half.chosen {
+  background: var(--bg-selected-rest);
+}
+
+.view-menu .menu.surface {
+  --surface-origin: top right;
+}

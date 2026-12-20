@@ -1,0 +1,88 @@
+/*
+ * The icon picker (docs/design.md › Icons): a button that wears the icon, and a panel with a
+ * search field over a grid of every Keyline icon. A row is a cell (`--size-control`) and the gap
+ * (2px): `ROW` in IconPicker.tsx lays the rows out with the same numbers.
+ */
+.icon-picker {
+  position: relative;
+  flex: none;
+}
+
+.icon-picker-button {
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+}
+
+.icon-picker-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  width: calc(8 * var(--size-control) + 7 * 2px + 2 * 7px + var(--size-scrollbar));
+  padding: 6px;
+}
+
+.icon-picker-search {
+  height: var(--size-control);
+}
+
+.icon-picker-scroller {
+  position: relative;
+  height: calc(7 * (var(--size-control) + 2px));
+  overflow-y: auto;
+}
+
+.icon-picker-grid {
+  position: relative;
+}
+
+.icon-picker-rows {
+  display: grid;
+  grid-template-columns: repeat(8, var(--size-control));
+  grid-auto-rows: var(--size-control);
+  gap: 2px;
+}
+
+.icon-picker-cell {
+  color: var(--text-secondary);
+}
+
+.icon-picker-cell.active {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.icon-picker-cell.chosen {
+  background: var(--bg-selected-rest);
+  color: var(--text-primary);
+}
+
+.icon-picker-cell.chosen:hover {
+  background: var(--bg-selected);
+}
+
+/* The arrows on the icon worn now: an outline, as the selection keeps its resting tone. */
+.icon-picker-cell.chosen.active {
+  outline: 1px solid var(--border-strong);
+  outline-offset: -1px;
+}
+
+.icon-picker-none {
+  margin: 0;
+  padding: 8px 2px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.icon-picker-name {
+  height: var(--type-meta-line);
+  overflow: hidden;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

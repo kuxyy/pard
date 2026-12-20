@@ -8,7 +8,7 @@ import {
   plannedView,
 } from "./tauri-mock.ts";
 import { THEMES } from "./themes.ts";
-import { pickOption } from "./select.ts";
+import { pickOption, chooseView } from "./select.ts";
 
 // The review pictures of the planning screens, only with E2E_SCREENSHOTS=1 (`npm run e2e`):
 // list, board, detail with a menu open and the new-issue form with everything picked, in a dark
@@ -66,7 +66,7 @@ for (const kind of ["dark", "light"] as const) {
 
     test("board", async ({ page }) => {
       await start(page, theme.name);
-      await page.getByRole("button", { name: "Board", exact: true }).click();
+      await chooseView(page, "Board");
       await expect(page.getByRole("listbox", { name: "Issues board" })).toBeVisible();
       await page.screenshot({ path: out("board") });
     });

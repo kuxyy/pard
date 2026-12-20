@@ -387,30 +387,60 @@
 }
 
 /*
- * Split (docs/design.md › Split): with room for both, the list on the left and the focused issue
- * on the right, as on the Pull requests page. `Main` adds `split` to the workspace only then;
- * narrower, the list and the open issue take turns.
+ * Split (docs/design.md › Split): with room for both, the filter bar across the whole width, and
+ * under it the list on the left and the focused issue on the right, as on the Pull requests page.
+ * The list's column grows with the window (`--split-list`). `Main` adds `split` to the workspace
+ * only then; narrower, the list and the open issue take turns. The list keeps its box (a subgrid
+ * over both rows and columns) so its region, `covered` and the tests still find it.
  */
 .workspace.split {
-  flex-direction: row;
-  gap: 24px;
+  --split-list: clamp(320px, 34%, 480px);
+  display: grid;
+  grid-template-columns: var(--split-list) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  column-gap: 24px;
+  row-gap: 8px;
 }
 
 .workspace.split > .issue-list {
-  flex: none;
-  width: 360px;
+  display: grid;
+  grid-row: 1 / -1;
+  grid-column: 1 / -1;
+  grid-template-rows: subgrid;
+  grid-template-columns: subgrid;
+  min-width: 0;
+  /* Its empty right half lets the pane under it take the pointer. */
+  pointer-events: none;
+}
+
+.workspace.split > .issue-list > * {
+  grid-row: 2;
+  grid-column: 1;
+  min-width: 0;
+  min-height: 0;
+  pointer-events: auto;
+}
+
+.workspace.split > .issue-list > .filters {
+  grid-row: 1;
+  grid-column: 1 / -1;
+}
+
+.workspace.split > .issue-detail,
+.workspace.split > .split-empty {
+  grid-row: 2;
+  grid-column: 2;
 }
 
 .workspace.split > .issue-detail {
   position: relative;
   inset: auto;
-  flex: 1;
   min-width: 0;
+  min-height: 0;
   grid-template-columns: minmax(0, 1fr) 240px;
   column-gap: 24px;
 }
 
 .split-empty {
   position: relative;
-  flex: 1;
 }

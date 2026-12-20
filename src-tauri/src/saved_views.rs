@@ -1,6 +1,7 @@
 //! Saved views and sidebar preferences over IPC.
 
 use engine::SidebarPreferences;
+use engine::icon_name::IconName;
 use engine::saved_views::{SavedView, SavedViewDraft, SavedViewError, ViewFilters, ViewLayout};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -14,6 +15,8 @@ use crate::{App, emit_changed};
 pub enum ViewLayoutView {
     List,
     Board,
+    Timeline,
+    Split,
 }
 
 impl ViewLayoutView {
@@ -21,6 +24,8 @@ impl ViewLayoutView {
         match layout {
             ViewLayout::List => Self::List,
             ViewLayout::Board => Self::Board,
+            ViewLayout::Timeline => Self::Timeline,
+            ViewLayout::Split => Self::Split,
         }
     }
 
@@ -28,6 +33,8 @@ impl ViewLayoutView {
         match self {
             Self::List => ViewLayout::List,
             Self::Board => ViewLayout::Board,
+            Self::Timeline => ViewLayout::Timeline,
+            Self::Split => ViewLayout::Split,
         }
     }
 }
@@ -72,6 +79,8 @@ impl ViewFiltersView {
 pub struct SavedViewView {
     pub id: String,
     pub name: String,
+    /// The name of the Keyline drawing it wears (`layers`, `rocket`).
+    pub icon: String,
     pub project_id: Option<String>,
     pub pinned: bool,
     pub layout: ViewLayoutView,
@@ -83,6 +92,7 @@ impl SavedViewView {
         Self {
             id: view.id,
             name: view.name,
+            icon: view.icon.as_str().to_string(),
             project_id: view.project_id,
             pinned: view.pinned,
             layout: ViewLayoutView::from_engine(view.layout),
@@ -96,6 +106,7 @@ impl SavedViewView {
 pub struct SavedViewDraftView {
     pub id: Option<String>,
     pub name: String,
+    pub icon: String,
     pub project_id: Option<String>,
     pub pinned: bool,
     pub layout: ViewLayoutView,
@@ -107,6 +118,7 @@ impl SavedViewDraftView {
         SavedViewDraft {
             id: self.id,
             name: self.name,
+            icon: IconName::view(&self.icon),
             project_id: self.project_id,
             pinned: self.pinned,
             layout: self.layout.into_engine(),
@@ -215,9 +227,10 @@ mod tests {
         let view = SavedView {
             id: "sv_1".into(),
             name: "Urgent bugs".into(),
+            icon: IconName::view("rocket"),
             project_id: Some("pp_1".into()),
             pinned: true,
-            layout: ViewLayout::Board,
+            layout: ViewLayout::Timeline,
             filters: ViewFilters {
                 text: "sync".into(),
                 status: Some("In progress".into()),
@@ -229,12 +242,14 @@ mod tests {
         };
         let ipc = SavedViewView::from_engine(view.clone());
         assert_eq!(ipc.id, "sv_1");
-        assert_eq!(ipc.layout, ViewLayoutView::Board);
+        assert_eq!(ipc.layout, ViewLayoutView::Timeline);
+        assert_eq!(ipc.icon, "rocket");
         assert!(ipc.pinned);
 
         let draft = SavedViewDraftView {
             id: Some(ipc.id),
             name: ipc.name,
+            icon: ipc.icon,
             project_id: ipc.project_id,
             pinned: ipc.pinned,
             layout: ipc.layout,
@@ -243,6 +258,7 @@ mod tests {
         .into_engine();
         assert_eq!(draft.filters, view.filters);
         assert_eq!(draft.layout, view.layout);
+        assert_eq!(draft.icon, view.icon);
 
         let prefs = SidebarPreferences {
             workspace_collapsed: true,

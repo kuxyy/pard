@@ -577,42 +577,21 @@ input.checkbox:focus-visible {
   background-color: var(--bg-hover);
 }
 
+/* Pushes what acts on the view (Update view, Create view, Display, the switch) to the right. */
+.filters-spacer {
+  flex: 1;
+}
+
+.button.filters-small-button {
+  height: var(--size-control);
+}
+
 .filter-count {
   margin-left: auto;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
-}
-
-/* Narrow: the text field and the label, priority and milestone menus fill the first line; the
-   second holds the repositories menu with the view switch right beside it, then Display and the
-   count (the same on All issues and on every project's page). */
-@media (max-width: 960px) {
-  .filters .filter-menu {
-    max-width: 100%;
-  }
-
-  /* A line break between the two groups (order 0, after every order 0 item): a flex line fills
-     greedily, so without it the repositories menu would stay at the end of the first line. */
-  .filters::after {
-    content: "";
-    flex-basis: 100%;
-    height: 0;
-  }
-
-  .filters .filter-repo,
-  .filters .view-switch {
-    order: 1;
-  }
-
-  .filters .display {
-    order: 2;
-  }
-
-  .filters .filter-count {
-    order: 3;
-  }
 }
 
 .issue-scroller {

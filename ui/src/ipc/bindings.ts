@@ -1218,7 +1218,8 @@ export type PardProjectDraftView = PardProjectDraftView_Serialize | PardProjectD
 export type PardProjectDraftView_Deserialize = {
 	id?: string | null,
 	name: string,
-	icon: ProjectIconView,
+	/**  The name of the Keyline drawing it wears (`box`, `rocket`). */
+	icon: string,
 	sources: PardProjectSourceView_Deserialize[],
 };
 
@@ -1226,7 +1227,8 @@ export type PardProjectDraftView_Deserialize = {
 export type PardProjectDraftView_Serialize = {
 	id: string | null,
 	name: string,
-	icon: ProjectIconView,
+	/**  The name of the Keyline drawing it wears (`box`, `rocket`). */
+	icon: string,
 	sources: PardProjectSourceView_Serialize[],
 };
 
@@ -1256,7 +1258,8 @@ export type PardProjectView = PardProjectView_Serialize | PardProjectView_Deseri
 export type PardProjectView_Deserialize = {
 	id: string,
 	name: string,
-	icon: ProjectIconView,
+	/**  The name of the Keyline drawing it wears (`box`, `rocket`). */
+	icon: string,
 	sources: PardProjectSourceView_Deserialize[],
 };
 
@@ -1264,7 +1267,8 @@ export type PardProjectView_Deserialize = {
 export type PardProjectView_Serialize = {
 	id: string,
 	name: string,
-	icon: ProjectIconView,
+	/**  The name of the Keyline drawing it wears (`box`, `rocket`). */
+	icon: string,
 	sources: PardProjectSourceView_Serialize[],
 };
 
@@ -1411,9 +1415,6 @@ export type PrTimelineEventView = {
 
 /**  How the UI draws priority (a preference kept by the engine). */
 export type PriorityIconsView = "Lines" | "Bars";
-
-/**  The icon a project is drawn with: plain names the UI maps to drawings. */
-export type ProjectIconView = "Cube" | "Rocket" | "Bolt" | "Bug" | "Book" | "Globe" | "Terminal" | "Palette" | "Wrench" | "Flask" | "Star" | "Heart";
 
 /**  How the sync stands: what a person is told, nothing more. */
 export type ProjectSyncStatusView = 
@@ -1817,6 +1818,7 @@ export type SavedViewDraftView = SavedViewDraftView_Serialize | SavedViewDraftVi
 export type SavedViewDraftView_Deserialize = {
 	id?: string | null,
 	name: string,
+	icon: string,
 	project_id?: string | null,
 	pinned: boolean,
 	layout: ViewLayoutView,
@@ -1827,6 +1829,7 @@ export type SavedViewDraftView_Deserialize = {
 export type SavedViewDraftView_Serialize = {
 	id: string | null,
 	name: string,
+	icon: string,
 	project_id: string | null,
 	pinned: boolean,
 	layout: ViewLayoutView,
@@ -1840,6 +1843,8 @@ export type SavedViewView = SavedViewView_Serialize | SavedViewView_Deserialize;
 export type SavedViewView_Deserialize = {
 	id: string,
 	name: string,
+	/**  The name of the Keyline drawing it wears (`layers`, `rocket`). */
+	icon: string,
 	project_id?: string | null,
 	pinned: boolean,
 	layout: ViewLayoutView,
@@ -1850,6 +1855,8 @@ export type SavedViewView_Deserialize = {
 export type SavedViewView_Serialize = {
 	id: string,
 	name: string,
+	/**  The name of the Keyline drawing it wears (`layers`, `rocket`). */
+	icon: string,
 	project_id: string | null,
 	pinned: boolean,
 	layout: ViewLayoutView,
@@ -2067,7 +2074,7 @@ export type ViewFiltersView_Serialize = {
 };
 
 /**  How a saved view opens its issues. */
-export type ViewLayoutView = "List" | "Board";
+export type ViewLayoutView = "List" | "Board" | "Timeline" | "Split";
 
 export type WorkflowDispatchSchemaView = WorkflowDispatchSchemaView_Serialize | WorkflowDispatchSchemaView_Deserialize;
 

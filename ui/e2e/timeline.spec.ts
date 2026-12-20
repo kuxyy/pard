@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { AVATAR, EMPTY_SNAPSHOT, milestoneView, mockIpc, PARD_PLANNING, plannedView } from "./tauri-mock.ts";
 import { THEMES } from "./themes.ts";
+import { viewButton, chooseView } from "./select.ts";
 
 // The Timeline view (docs/design.md › Timeline): issues on a horizontal axis at their milestone's
 // due date, grouped as the list, with the ones that have no date in a last group.
@@ -45,7 +46,6 @@ async function start(page: Page, snapshot: Record<string, unknown> = SNAPSHOT, a
   await expect(page.locator(".issue-row.active")).toBeVisible();
 }
 
-const timelineButton = (page: Page) => page.getByRole("button", { name: "Timeline", exact: true });
 const issues = (page: Page) => page.getByRole("listbox", { name: "Issues" });
 const row = (page: Page, n: number) => issues(page).locator(`[data-key="kuxyy/pard#${n}"]`);
 const point = (page: Page, n: number) => row(page, n).getByTestId("timeline-point");
@@ -54,23 +54,26 @@ const groups = (page: Page) => issues(page).locator(".group-row .group-name");
 
 async function openTimeline(page: Page, snapshot: Record<string, unknown> = SNAPSHOT) {
   await start(page, snapshot);
-  await timelineButton(page).click();
+  await chooseView(page, "Timeline");
   await expect(issues(page)).toHaveClass(/timeline/);
 }
 
 const left = async (locator: ReturnType<typeof point>) => (await locator.boundingBox())?.x ?? Number.NaN;
 
-test("the switch has Timeline, pressed once chosen, with a tooltip naming its key", async ({ page }) => {
+test("the view menu has Timeline, the button wears it once chosen, and its tooltip names the key", async ({ page }) => {
   await start(page);
-  await expect(timelineButton(page)).toHaveAttribute("aria-pressed", "false");
-  await timelineButton(page).hover();
+  await expect(viewButton(page)).toHaveAccessibleName("View: List");
+  await viewButton(page).hover();
   const tip = page.getByRole("tooltip");
-  await expect(tip).toContainText("Issues on their milestone's due date");
+  await expect(tip).toContainText("Timeline");
   await expect(tip).toContainText("G");
   await expect(tip).toContainText("T");
-  await timelineButton(page).click();
-  await expect(timelineButton(page)).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("button", { name: "List", exact: true })).toHaveAttribute("aria-pressed", "false");
+  await page.mouse.move(0, 0);
+  await viewButton(page).click();
+  const item = page.getByRole("menuitemradio", { name: "Timeline" });
+  await expect(item).toHaveAccessibleDescription("Issues on their milestone's due date");
+  await item.click();
+  await expect(viewButton(page)).toHaveAccessibleName("View: Timeline");
   await expect(issues(page)).toHaveClass(/timeline/);
 });
 
@@ -239,7 +242,7 @@ for (const [name, size] of [["wide", { width: 1500, height: 900 }], ["950", { wi
     const dark = THEMES.find((t) => t.kind === "dark");
     await page.setViewportSize(size);
     await start(page, SNAPSHOT, dark?.name);
-    await timelineButton(page).click();
+    await chooseView(page, "Timeline");
     await expect(issues(page)).toHaveClass(/timeline/);
     await page.keyboard.press("j");
     await page.screenshot({ path: test.info().outputPath(`view-timeline-${name}.png`) });

@@ -31,8 +31,6 @@ import {
   neighbour,
   NO_FILTERS,
   NO_HELD,
-  NO_MILESTONE,
-  NO_PRIORITY,
   numberLabel,
   numberWidth,
   rowHeight,
@@ -52,9 +50,9 @@ import type { ProjectCommands } from "./Main.tsx";
 import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
 import { detailAction, stepOpen } from "./issue-detail.ts";
 import { isTyping } from "../shortcuts/go.ts";
-import { Select } from "./Select.tsx";
 import { EmptyState } from "./EmptyState.tsx";
-import { DisplayMenu } from "./DisplayMenu.tsx";
+import { IssueFilterMenu, type FilterOptions } from "./IssueFilterMenu.tsx";
+import type { FilterField } from "./issue-filters.ts";
 import { Avatar } from "./Avatar.tsx";
 import { FieldMenu, FieldNote, anchorOf, fieldMarker, type Anchor } from "./FieldMenu.tsx";
 import { fieldOptions, milestoneOptions, planningPlan, priorityHints, statusEntries, type PlanningChoice, type PlanningField, type PlanningMenu, type PriorityHint } from "./planning.ts";
@@ -68,7 +66,6 @@ import { problemText } from "../ipc/use-event.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import { ChevronIcon, PlusIcon, PrStateIcon, ProjectCubeIcon } from "../icons/GitHubIcons.tsx";
-import { CloseIcon } from "../icons/NavIcons.tsx";
 import { hasActiveFilters, viewDiffers, type SavedView } from "./saved-views.ts";
 import { labelColor } from "./issue-detail.ts";
 import { writeNote } from "./field-edit.ts";
@@ -231,8 +228,6 @@ const NO_PRS: readonly LinkedPr[] = [];
 const NO_PROJECTS: readonly PardProject[] = [];
 /** What each planning key opens. */
 const PLANNING_OF = { status: "Status", priority: "Priority", milestone: "Milestone", estimate: "Estimate" } as const;
-/** The filter menus' "no filter" value: a label, priority or milestone can be any text, but not this. */
-const ANY = "\u0000any";
 /** The height kept under the last row or card while the selection pill floats over them. */
 const PILL_ROOM = 56;
 
@@ -365,6 +360,18 @@ export function IssueList({
       }),
     [issues, listed, scopeRepoList],
   );
+  // The filter menu offers every status of the scope, not only those of the issues it shows now.
+  const filterOptions = useMemo(
+    (): FilterOptions => ({
+      statuses: statusEntries(listed, scopeRepoList, issues.map((i) => i.issue)).map((e) => e.name),
+      labels: menus.labels,
+      priorities: menus.priorities,
+      milestones: menus.milestones,
+      repos: repoOptions,
+    }),
+    [listed, scopeRepoList, issues, menus, repoOptions],
+  );
+  const [filterRequest, setFilterRequest] = useState<{ field: FilterField; nonce: number } | null>(null);
   // Only the list holds rows: the board's columns and the Timeline's dates are where a change goes.
   const holding = isBoard || isTimeline ? NO_HELD : held;
   const shown = useMemo(() => filterIssues(issues, filters, holding), [issues, filters, holding]);
@@ -922,9 +929,8 @@ export function IssueList({
         onBulkCloseIssues: openKeys.length ? () => onToggleState(openKeys, null) : undefined,
         onBulkReopenIssues: closedKeys.length ? () => onToggleState(closedKeys, null) : undefined,
         onFocusSearch: () => search.current?.focus(),
-        onFocusFilter: (field) => {
-          search.current?.closest(".filters")?.querySelector<HTMLElement>(`[aria-label="Filter by ${field}"]`)?.focus();
-        },
+        onFocusFilter: (field) =>
+          setFilterRequest((r) => ({ field: field === "repository" ? "repo" : field, nonce: (r?.nonce ?? 0) + 1 })),
         onMoveCard: (by) => {
           const column = adjacentMoveTarget(columns, activeKey, by);
           if (column && activeKey) moveCardsToColumn(selectedKeys.length ? selectedKeys : [activeKey], column, activeKey, null);
@@ -965,83 +971,38 @@ export function IssueList({
             onChange={(e) => filter({ text: e.target.value })}
           />
         </span>
-        <Select
-          className="field filter-menu"
-          aria-label="Filter by label"
-          value={filters.label ?? ANY}
-          onChange={(value) => filter({ label: value === ANY ? null : value })}
-          options={[{ value: ANY, label: "Any label" }, ...menus.labels.map((l) => ({ value: l, label: l }))]}
-        />
-        <Select
-          className="field filter-menu"
-          aria-label="Filter by priority"
-          value={filters.priority ?? ANY}
-          onChange={(value) => filter({ priority: value === ANY ? null : value })}
-          options={[
-            { value: ANY, label: "Any priority" },
-            { value: NO_PRIORITY, label: "No priority" },
-            ...menus.priorities.map((p) => ({ value: p, label: p })),
-          ]}
-        />
-        <Select
-          className="field filter-menu"
-          aria-label="Filter by milestone"
-          value={filters.milestone ?? ANY}
-          onChange={(value) => filter({ milestone: value === ANY ? null : value })}
-          options={[
-            { value: ANY, label: "Any milestone" },
-            { value: NO_MILESTONE, label: "No milestone" },
-            ...menus.milestones.map((m) => ({ value: m, label: m })),
-          ]}
-        />
-        {repoOptions !== null && (
-          <Select
-            className="field filter-menu filter-repo"
-            aria-label="Filter by repository"
-            value={filters.repo ?? ANY}
-            onChange={(value) => filter({ repo: value === ANY ? null : value })}
-            options={[{ value: ANY, label: "All repositories" }, ...repoOptions.map((r) => ({ value: r, label: r }))]}
-          />
-        )}
-        {filters.status != null && (
-          <Tooltip label="Clear status filter" side="top">
-            {(trigger) => (
-              <button
-                type="button"
-                className="button secondary"
-                onClick={() => filter({ status: null })}
-                {...trigger}
-              >
-                <span>Status: {filters.status}</span>
-                <CloseIcon />
-              </button>
-            )}
-          </Tooltip>
-        )}
-        {activeView !== null && viewDiffers(activeView, filters, isBoard) ? (
+        <IssueFilterMenu filters={filters} options={filterOptions} onChange={filter} request={filterRequest} />
+        <span className="filters-spacer" />
+        {activeView !== null && viewDiffers(activeView, filters, view) && (
           <>
             {onUpdateView && (
-              <button type="button" className="button secondary" onClick={onUpdateView}>
+              <button type="button" className="button secondary filters-small-button" onClick={onUpdateView}>
                 Update view
               </button>
             )}
             {onResetView && (
-              <button type="button" className="button tertiary" onClick={onResetView}>
+              <button type="button" className="button tertiary filters-small-button" onClick={onResetView}>
                 Reset
               </button>
             )}
           </>
-        ) : (
-          activeView === null &&
-          hasActiveFilters(filters) &&
-          onSaveView && (
-            <button type="button" className="button secondary" onClick={onSaveView}>
-              Save view
-            </button>
-          )
         )}
-        <DisplayMenu priorityIcons={priorityIcons} onPriorityIcons={onPriorityIcons} />
-        <ViewSwitcher view={view} onChange={onViewChange} />
+        {onSaveView && (
+          <Tooltip label={scope.kind === "project" ? "Create a view of this project" : "Create a view"}>
+            {(trigger) => (
+              <button
+                type="button"
+                className="icon-button hoverable filters-create-view"
+                aria-label="Create view"
+                onClick={onSaveView}
+                {...trigger}
+              >
+                <PlusIcon />
+              </button>
+            )}
+          </Tooltip>
+        )}
+        <ViewSwitcher view={view} onChange={onViewChange} priorityIcons={priorityIcons} onPriorityIcons={onPriorityIcons} />
         <span className="secondary filter-count">
           {shown.length === issues.length ? `${issues.length}` : `${shown.length} of ${issues.length}`}
         </span>

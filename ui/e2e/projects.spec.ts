@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { answer, byArg, calls, deferred, emit, EMPTY_SNAPSHOT, issueView, mockIpc, pardProjectView, refused, settle, snap } from "./tauri-mock.ts";
-import { PROJECT_ICON_DRAWINGS, UNFILED_DRAWING } from "../src/icons/project-icons.ts";
+import { KEYLINE } from "../src/icons/keyline.ts";
+import { UNFILED_DRAWING } from "../src/icons/project-icons.ts";
 import { pickOption } from "./select.ts";
 import { expectHint } from "./tooltip.ts";
 
@@ -93,19 +94,20 @@ test("a new project is made by keyboard alone, and what Save sends is exactly wh
   await expect(editor(page).getByRole("textbox", { name: "Name" })).toBeFocused();
   await page.keyboard.type("Backend");
 
-  // The icon: Shift+Tab to its button, open the grid, one arrow right, Enter.
+  // The icon: Shift+Tab to its button, open the picker, one arrow right, Enter.
   await page.keyboard.press("Shift+Tab");
-  const iconButton = editor(page).getByRole("button", { name: "Icon: Cube" });
+  const iconButton = editor(page).getByRole("button", { name: "Project icon: Box" });
   await expect(iconButton).toBeFocused();
   await page.keyboard.press("Enter");
-  const grid = editor(page).getByRole("radiogroup", { name: "Icon" });
-  await expect(grid.getByRole("radio")).toHaveCount(12);
-  await expect(grid.getByRole("radio", { name: "Cube" })).toBeFocused();
+  const find = editor(page).getByRole("combobox", { name: "Find an icon" });
+  await expect(find).toBeFocused();
+  const grid = editor(page).getByRole("listbox", { name: "Icons" });
+  await expect(grid.getByRole("option", { name: "Box", exact: true })).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("ArrowRight");
-  await expect(grid.getByRole("radio", { name: "Rocket" })).toBeFocused();
+  await expect(find).toHaveAttribute("aria-activedescendant", (await grid.getByRole("option", { name: "Rocket", exact: true }).getAttribute("id")) ?? "");
   await page.keyboard.press("Enter");
   await expect(grid).toHaveCount(0);
-  await expect(editor(page).getByRole("button", { name: "Icon: Rocket" })).toBeFocused();
+  await expect(editor(page).getByRole("button", { name: "Project icon: Rocket" })).toBeFocused();
 
   // The repositories: the first one, with Space.
   await page.keyboard.press("Tab");
@@ -118,7 +120,7 @@ test("a new project is made by keyboard alone, and what Save sends is exactly wh
   await page.keyboard.press("Control+Enter");
 
   await expect.poll(() => saveCalls(page)).toEqual([
-    { draft: { id: null, name: "Backend", icon: "Rocket", sources: [{ repo: "acme/api", label: null }] } },
+    { draft: { id: null, name: "Backend", icon: "rocket", sources: [{ repo: "acme/api", label: null }] } },
   ]);
   // Saving a new project opens it.
   await expect(editor(page)).toHaveCount(0);
@@ -155,7 +157,7 @@ test("a label source is made end to end, and the list then shows only those issu
   await dialog.getByRole("button", { name: "Save" }).click();
 
   await expect.poll(() => saveCalls(page)).toEqual([
-    { draft: { id: null, name: "Crashes", icon: "Cube", sources: [{ repo: "acme/web", label: "bug" }] } },
+    { draft: { id: null, name: "Crashes", icon: "box", sources: [{ repo: "acme/web", label: "bug" }] } },
   ]);
   await expect(title(page)).toHaveText("Crashes");
   await expect.poll(() => shown(page)).toEqual(["acme/web#4"]);
@@ -167,7 +169,7 @@ test("editing keeps the project's id, shows what it holds and sends the new draf
   const dialog = editor(page);
   await expect(dialog.getByRole("heading", { name: "Edit project" })).toBeVisible();
   await expect(dialog.getByRole("textbox", { name: "Name" })).toHaveValue("Backend");
-  await expect(dialog.getByRole("button", { name: "Icon: Rocket" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Project icon: Rocket" })).toBeVisible();
   await expect(dialog.getByRole("checkbox", { name: "acme/api" })).toBeChecked();
   await expect(dialog.getByRole("checkbox", { name: "acme/web" })).not.toBeChecked();
   await dialog.getByRole("textbox", { name: "Name" }).fill("Core");
@@ -178,7 +180,7 @@ test("editing keeps the project's id, shows what it holds and sends the new draf
       draft: {
         id: "pp_1",
         name: "Core",
-        icon: "Rocket",
+        icon: "rocket",
         sources: [
           { repo: "acme/api", label: null },
           { repo: "acme/docs", label: null },
@@ -407,7 +409,7 @@ test("a project held by a repository that is no longer chosen shows checked, not
   await expect(dialog.getByText("old/gone")).toHaveCount(0);
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => saveCalls(page)).toEqual([
-    { draft: { id: "pp_1", name: "Legacy", icon: "Cube", sources: [{ repo: "acme/api", label: null }] } },
+    { draft: { id: "pp_1", name: "Legacy", icon: "box", sources: [{ repo: "acme/api", label: null }] } },
   ]);
 });
 
@@ -592,7 +594,7 @@ test("Not in a project, once nothing is left in it, says every issue is in a pro
   // Its own drawing (the dashed box), not the cube of a new project.
   const drawn = await entry(page, "Not in a project").locator("svg path").evaluateAll((paths) => paths.map((p) => p.getAttribute("d")));
   expect(drawn).toEqual([...UNFILED_DRAWING.paths]);
-  expect(drawn).not.toEqual([...PROJECT_ICON_DRAWINGS.Cube.paths]);
+  expect(drawn).not.toEqual([...KEYLINE.box.paths]);
   await answer(page, "fetch", { ...EMPTY_SNAPSHOT, pard_projects: [BACKEND, pardProjectView("pp_docs", "Docs", ["acme/docs"])] });
   await emit(page, "changed", { entity: "PardProjects", ids: ["pp_docs"] });
   await expect(page.getByRole("region", { name: "No issues" })).toContainText("Every issue is in a project.");

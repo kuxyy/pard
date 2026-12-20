@@ -1,0 +1,70 @@
+/*
+ * A list's filter menu (FilterMenu.tsx): an icon button with the count of filters on, its popover
+ * (as the Actions run list's), and one chip per filter beside it.
+ */
+.filter-pop {
+  position: relative;
+  flex: none;
+}
+
+.filter-pop-button {
+  width: auto;
+  min-width: var(--size-control);
+  gap: 4px;
+  grid-auto-flow: column;
+  padding: 0 7px;
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+}
+
+.filter-pop-button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.filter-pop-count {
+  color: var(--accent);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.menu.surface.filter-pop-panel {
+  --surface-origin: top left;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 260px;
+  padding: 8px;
+}
+
+.filter-pop-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.filter-pop-label {
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+.filter-pop-panel .select {
+  width: 100%;
+}
+
+.filter-pop-clear {
+  align-self: flex-start;
+}
+
+.pill.filter-chip {
+  max-width: 220px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.pill.filter-chip:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}

@@ -26,9 +26,10 @@ use engine::actions::{
 };
 use engine::clock::{Clock, FakeClock, Timestamp};
 use engine::github::{FakeGithub, Usage};
+use engine::icon_name::IconName;
 use engine::inbox::RemoteNotification;
 use engine::model::{Comment, IssueState, RemoteIssue, RemoteIssueLinks, RepoRef};
-use engine::pard_projects::{PardProjectDraft, ProjectIcon, ProjectSource};
+use engine::pard_projects::{PardProjectDraft, ProjectSource};
 use engine::prs::{
     CheckRollupState, MergeEligibility, MergeMethod, PrAuthor, PrState, RemotePullRequest,
     ReviewDecision,
@@ -548,7 +549,7 @@ async fn idle_readers_spend_nothing_unless_allowlisted() {
         .save_pard_project(PardProjectDraft {
             id: None,
             name: "Backend".into(),
-            icon: ProjectIcon::Cube,
+            icon: IconName::project("box"),
             sources: vec![ProjectSource {
                 repo: repo(0),
                 label: None,

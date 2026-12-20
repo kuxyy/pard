@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_INFO, prView, signedIn, stateSnapshot } from "./pr-state-mock.ts";
 import { EMPTY_SNAPSHOT, issueView, mockIpc, pardProjectView } from "./tauri-mock.ts";
+import { chooseView } from "./select.ts";
 
 // The text inside a pill is centered like its icon (owner, 2026-12-16). Measured on the real ink,
 // not on the line box: the baseline of the text from a Range, and the cap height of "H" from a
@@ -123,7 +124,7 @@ for (const dpr of DPRS) {
       test(`board: label and state chip pills, in ${font.name}`, async ({ page }) => {
         await signedIn(page, withIssues());
         await page.goto("/");
-        await page.getByRole("button", { name: "Board", exact: true }).click();
+        await chooseView(page, "Board");
         await expect(page.getByRole("listbox", { name: "Issues board" })).toBeVisible();
         await useFont(page, font.family);
         await expectCentered(page, ".board-card .board-card-label");
@@ -254,7 +255,7 @@ test("a label's dot is a round 8 x 8 px, in a list row and on a card", async ({ 
       return [box.width, box.height];
     });
   expect(await size(".issue-row .row-label .label-dot")).toEqual([8, 8]);
-  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await chooseView(page, "Board");
   await expect(page.getByRole("listbox", { name: "Issues board" })).toBeVisible();
   // The card of the issue whose merged pull request leaves it with room for its labels.
   expect(await size('.board-card[data-key="kuxyy/pard#20"] .board-card-label .label-dot')).toEqual([8, 8]);

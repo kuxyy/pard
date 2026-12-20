@@ -3,6 +3,7 @@
 // deleting. Mirrors `use-projects.ts`.
 
 import { useState } from "react";
+import { VIEW_DEFAULT_ICON } from "../icons/catalogue.ts";
 import { commands } from "../ipc/bindings.ts";
 import { parseRefusal } from "../ipc/use-event.ts";
 import type { Store } from "../store/store.ts";
@@ -24,6 +25,7 @@ export interface ViewStore {
 
 export interface ViewEditorSeed {
   view: SavedView | null;
+  icon: string;
   projectId: string | null;
   pinned: boolean;
   layout: ViewLayout;
@@ -53,6 +55,7 @@ export function useViews({
     setNote(null);
     setEditor({
       view: null,
+      icon: seed?.icon ?? VIEW_DEFAULT_ICON,
       projectId: seed?.projectId ?? null,
       pinned: seed?.pinned ?? (seed?.projectId != null),
       layout: seed?.layout ?? "List",
@@ -66,6 +69,7 @@ export function useViews({
     setNote(null);
     setEditor({
       view,
+      icon: view.icon,
       projectId: view.project_id,
       pinned: view.pinned,
       layout: view.layout,
@@ -118,6 +122,7 @@ export function useViews({
       .saveSavedView({
         id: view.id,
         name: view.name,
+        icon: view.icon,
         project_id: view.project_id,
         pinned: view.pinned,
         layout,

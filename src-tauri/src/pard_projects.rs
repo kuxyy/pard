@@ -2,69 +2,15 @@
 //! and reorder them. The rules live in the engine; a refusal reaches the UI as a code to branch
 //! on and a message written for people.
 
+use engine::icon_name::IconName;
 use engine::model::RepoRef;
-use engine::pard_projects::{
-    PardProject, PardProjectDraft, PardProjectError, ProjectIcon, ProjectSource,
-};
+use engine::pard_projects::{PardProject, PardProjectDraft, PardProjectError, ProjectSource};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, State};
 
 use crate::coded_error::CodedErrorView;
 use crate::{App, emit_changed};
-
-/// The icon a project is drawn with: plain names the UI maps to drawings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub enum ProjectIconView {
-    Cube,
-    Rocket,
-    Bolt,
-    Bug,
-    Book,
-    Globe,
-    Terminal,
-    Palette,
-    Wrench,
-    Flask,
-    Star,
-    Heart,
-}
-
-impl ProjectIconView {
-    fn from_engine(icon: ProjectIcon) -> Self {
-        match icon {
-            ProjectIcon::Cube => Self::Cube,
-            ProjectIcon::Rocket => Self::Rocket,
-            ProjectIcon::Bolt => Self::Bolt,
-            ProjectIcon::Bug => Self::Bug,
-            ProjectIcon::Book => Self::Book,
-            ProjectIcon::Globe => Self::Globe,
-            ProjectIcon::Terminal => Self::Terminal,
-            ProjectIcon::Palette => Self::Palette,
-            ProjectIcon::Wrench => Self::Wrench,
-            ProjectIcon::Flask => Self::Flask,
-            ProjectIcon::Star => Self::Star,
-            ProjectIcon::Heart => Self::Heart,
-        }
-    }
-
-    fn into_engine(self) -> ProjectIcon {
-        match self {
-            Self::Cube => ProjectIcon::Cube,
-            Self::Rocket => ProjectIcon::Rocket,
-            Self::Bolt => ProjectIcon::Bolt,
-            Self::Bug => ProjectIcon::Bug,
-            Self::Book => ProjectIcon::Book,
-            Self::Globe => ProjectIcon::Globe,
-            Self::Terminal => ProjectIcon::Terminal,
-            Self::Palette => ProjectIcon::Palette,
-            Self::Wrench => ProjectIcon::Wrench,
-            Self::Flask => ProjectIcon::Flask,
-            Self::Star => ProjectIcon::Star,
-            Self::Heart => ProjectIcon::Heart,
-        }
-    }
-}
 
 /// What a project holds from one repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -101,7 +47,8 @@ impl PardProjectSourceView {
 pub struct PardProjectView {
     pub id: String,
     pub name: String,
-    pub icon: ProjectIconView,
+    /// The name of the Keyline drawing it wears (`box`, `rocket`).
+    pub icon: String,
     pub sources: Vec<PardProjectSourceView>,
 }
 
@@ -110,7 +57,7 @@ impl PardProjectView {
         Self {
             id: project.id,
             name: project.name,
-            icon: ProjectIconView::from_engine(project.icon),
+            icon: project.icon.as_str().to_string(),
             sources: project
                 .sources
                 .into_iter()
@@ -125,7 +72,8 @@ impl PardProjectView {
 pub struct PardProjectDraftView {
     pub id: Option<String>,
     pub name: String,
-    pub icon: ProjectIconView,
+    /// The name of the Keyline drawing it wears (`box`, `rocket`).
+    pub icon: String,
     pub sources: Vec<PardProjectSourceView>,
 }
 
@@ -134,7 +82,7 @@ impl PardProjectDraftView {
         PardProjectDraft {
             id: self.id,
             name: self.name,
-            icon: self.icon.into_engine(),
+            icon: IconName::project(&self.icon),
             sources: self
                 .sources
                 .into_iter()
@@ -194,13 +142,10 @@ mod tests {
 
     #[test]
     fn a_project_crosses_the_ipc_and_back_unchanged() {
-        for icon in ProjectIcon::ALL {
-            assert_eq!(ProjectIconView::from_engine(icon).into_engine(), icon);
-        }
         let project = PardProject {
             id: "pp_1".into(),
             name: "Backend".into(),
-            icon: ProjectIcon::Rocket,
+            icon: IconName::project("rocket"),
             sources: vec![
                 ProjectSource {
                     repo: RepoRef::new("acme", "api"),
@@ -214,7 +159,7 @@ mod tests {
         };
         let view = PardProjectView::from_engine(project.clone());
         assert_eq!(view.sources[1].repo, "acme/web");
-        assert_eq!(view.icon, ProjectIconView::Rocket);
+        assert_eq!(view.icon, "rocket");
         let back: Vec<ProjectSource> = view
             .sources
             .into_iter()
@@ -228,7 +173,7 @@ mod tests {
         let draft = PardProjectDraftView {
             id: Some("pp_1".into()),
             name: "Backend".into(),
-            icon: ProjectIconView::Bolt,
+            icon: "Bolt".into(),
             sources: vec![PardProjectSourceView {
                 repo: "acme/api".into(),
                 label: Some("bug".into()),
@@ -239,7 +184,7 @@ mod tests {
             PardProjectDraft {
                 id: Some("pp_1".into()),
                 name: "Backend".into(),
-                icon: ProjectIcon::Bolt,
+                icon: IconName::project("zap"),
                 sources: vec![ProjectSource {
                     repo: RepoRef::new("acme", "api"),
                     label: Some("bug".into()),

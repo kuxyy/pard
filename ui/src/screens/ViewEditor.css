@@ -114,3 +114,20 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* The icon button beside the name, as in the project editor. */
+.view-editor-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.view-editor-name .view-editor-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.view-editor-filters {
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+}

@@ -12,6 +12,7 @@ import {
 } from "react";
 import type { SourcesView } from "../ipc/bindings.ts";
 import { CheckMarkIcon, PlusIcon } from "../icons/GitHubIcons.tsx";
+import { SavedViewIcon } from "../icons/ProjectIcons.tsx";
 import {
   ActionsIcon,
   AppearanceIcon,
@@ -465,7 +466,7 @@ export function AppShell({
                               openGlobalViewMenu(view, e.currentTarget, null);
                             }}
                           >
-                            <ViewsIcon />
+                            <SavedViewIcon icon={view.icon} />
                             <span className="sidebar-label">{view.name}</span>
                           </button>
                         )}

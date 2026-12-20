@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { EMPTY_SNAPSHOT, issueView, mockIpc, pardProjectView, snap } from "./tauri-mock.ts";
-import { expectOptions, pickOption } from "./select.ts";
+import { expectOptions, pickOption, issueFilter } from "./select.ts";
 
 // The pard project as the scope of navigation (ADR-0013): the sidebar lists the projects, and
 // each shows the issues its sources hold. What the editor and the sidebar do is in projects.spec.ts.
@@ -97,7 +97,7 @@ test("All issues shows everything, and switching scope drops the filters and the
   await expect(page.locator(".selection-count")).toHaveCount(0);
   // No filter by project anymore: the sidebar is where projects are chosen.
   await expect(page.getByRole("combobox", { name: "Filter by project" })).toHaveCount(0);
-  await expect(page.getByRole("combobox", { name: "Filter by repository" })).toBeVisible();
+  await expect(await issueFilter(page, "Filter by repository")).toBeVisible();
 });
 
 test("Not in a project shows the issues no project holds", async ({ page }) => {
@@ -109,12 +109,14 @@ test("Not in a project shows the issues no project holds", async ({ page }) => {
 
 test("a project of several repositories filters by repository", async ({ page }) => {
   await start(page);
-  const filter = page.getByRole("combobox", { name: "Filter by repository" });
+  const filter = await issueFilter(page, "Filter by repository");
   await expectOptions(filter, ["All repositories", "kuxyy/pard", "kuxyy/site"]);
   await pickOption(filter, "kuxyy/site");
   await expect.poll(() => shown(page, ".issue-row")).toEqual(["kuxyy/site#4"]);
   // A project of one repository has no such filter.
   await projectIssues(page, "Infra").click();
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
+  await expect(page.getByRole("group", { name: "Filters" }).getByRole("combobox", { name: "Filter by label" })).toBeVisible();
   await expect(filter).toHaveCount(0);
 });
 

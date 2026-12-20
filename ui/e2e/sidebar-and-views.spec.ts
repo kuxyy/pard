@@ -10,7 +10,7 @@ import {
   savedViewView,
   snap,
 } from "./tauri-mock.ts";
-import { pickOption } from "./select.ts";
+import { pickOption, chooseView, viewButton } from "./select.ts";
 
 // Redesigned project-focused sidebar, collapsible/customizable Workspace, and Saved Views.
 
@@ -173,8 +173,10 @@ test("Views screen pins a view into its project in the sidebar, and Save view cr
   // Filter Web issues and save directly as a new pinned view.
   await sidebar(page).locator('[data-entry="project:pp_web"]').click();
   await expect(title(page)).toHaveText("Web");
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   await pickOption(page.getByRole("combobox", { name: "Filter by label" }), "ui");
-  await page.getByRole("button", { name: "Save view" }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Create view" }).click();
 
   const dialog = page.getByRole("dialog", { name: "New view" });
   await expect(dialog).toBeVisible();
@@ -186,6 +188,88 @@ test("Views screen pins a view into its project in the sidebar, and Save view cr
   await expect.poll(async () => (await calls(page, "save_saved_view")).length).toBe(1);
   await expect(sidebar(page).getByRole("group", { name: "Web" }).getByRole("button", { name: "UI polish" })).toBeVisible();
   await expect(title(page)).toHaveText("UI polish");
+});
+
+test("the filters sit behind one icon, each one on is a chip that takes it off", async ({ page }) => {
+  await start(page, []);
+  const filters = page.locator(".issue-list .filters");
+  // No row of menus: only the title search and the filter icon.
+  await expect(filters.getByRole("combobox")).toHaveCount(0);
+  const button = filters.getByRole("button", { name: "Filter", exact: true });
+  await button.click();
+  const panel = page.getByRole("group", { name: "Filters" });
+  await expect(panel.getByRole("combobox", { name: "Filter by status" })).toBeFocused();
+  await pickOption(panel.getByRole("combobox", { name: "Filter by label" }), "bug");
+  await pickOption(panel.getByRole("combobox", { name: "Filter by priority" }), "P0");
+  await page.keyboard.press("Escape");
+  await expect(filters.getByRole("button", { name: "Filter, 2 on" })).toBeFocused();
+  await expect(filters.locator(".filter-chip")).toHaveText(["Label: bug", "Priority: P0"]);
+  await expect(page.locator(".issue-row")).toHaveCount(1);
+
+  await filters.getByRole("button", { name: "Remove filter Priority: P0" }).click();
+  await expect(filters.locator(".filter-chip")).toHaveText(["Label: bug"]);
+  await filters.getByRole("button", { name: "Filter, 1 on" }).click();
+  await panel.getByRole("button", { name: "Clear filters" }).click();
+  await expect(filters.locator(".filter-chip")).toHaveCount(0);
+  await expect(filters.getByRole("button", { name: "Filter", exact: true })).toBeVisible();
+});
+
+test("Create view in a project's issues takes the project, the view and the filters, and the icon picked", async ({ page }) => {
+  await start(page, []);
+  await sidebar(page).locator('[data-entry="project:pp_backend"]').click();
+  await expect(title(page)).toHaveText("Backend");
+  await chooseView(page, "Timeline");
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
+  await pickOption(page.getByRole("combobox", { name: "Filter by label" }), "bug");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Create view" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "New view" });
+  await expect(dialog.getByRole("combobox", { name: "View project" })).toHaveText("Backend");
+  await expect(dialog.getByRole("combobox", { name: "View layout" })).toHaveText("Timeline");
+  await expect(dialog.getByText("Label: bug")).toBeVisible();
+  await dialog.getByRole("textbox", { name: "Name" }).fill("Bug dates");
+
+  // Any Keyline icon, found by name.
+  await dialog.getByRole("button", { name: "View icon: Layers" }).click();
+  await page.keyboard.type("calendar check");
+  const picked = dialog.getByRole("listbox", { name: "Icons" }).getByRole("option").first();
+  await expect(picked).toHaveAccessibleName("Calendar check");
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByRole("button", { name: "View icon: Calendar check" })).toBeFocused();
+  await dialog.getByRole("button", { name: "Create view" }).click();
+
+  await expect.poll(async () => (await calls(page, "save_saved_view")).map((c) => c.args)).toEqual([
+    {
+      draft: {
+        id: null,
+        name: "Bug dates",
+        icon: "calendar-check",
+        project_id: "pp_backend",
+        pinned: true,
+        layout: "Timeline",
+        filters: { text: "", status: null, label: "bug", priority: null, milestone: null, repo: null },
+      },
+    },
+  ]);
+  // It opens in its own view, inside its project.
+  await expect(title(page)).toHaveText("Bug dates");
+  await expect(viewButton(page)).toHaveAccessibleName("View: Timeline");
+  await expect(sidebar(page).getByRole("group", { name: "Backend" }).getByRole("button", { name: "Bug dates" })).toBeVisible();
+});
+
+test("the way an open view is shown is part of it: switching it offers Update view, which saves the new layout", async ({ page }) => {
+  await start(page);
+  await sidebar(page).locator('[data-entry="view:sv_urgent"]').click();
+  await expect(title(page)).toHaveText("Urgent bugs");
+  await expect(viewButton(page)).toHaveAccessibleName("View: List");
+  await expect(page.getByRole("button", { name: "Update view" })).toHaveCount(0);
+  await chooseView(page, "Split");
+  await page.getByRole("button", { name: "Update view" }).click();
+  await expect.poll(async () => (await calls(page, "save_saved_view")).map((c) => (c.args as { draft: { id: string; layout: string } }).draft)).toEqual([
+    expect.objectContaining({ id: "sv_urgent", layout: "Split" }),
+  ]);
+  await expect(page.getByRole("button", { name: "Update view" })).toHaveCount(0);
 });
 
 test.describe("review screenshots", () => {

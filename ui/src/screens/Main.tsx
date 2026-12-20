@@ -1,5 +1,5 @@
 import { NO_FILTERS, type Filters } from "./issue-list.ts";
-import { filtersFromView, viewFiltersFromList, type SavedView, type ViewFilters, type ViewLayout } from "./saved-views.ts";
+import { filtersFromView, layoutOf, viewFiltersFromList, viewOfLayout, type SavedView, type ViewFilters, type ViewLayout } from "./saved-views.ts";
 import { MembershipMenu, type MembershipTarget } from "./MembershipMenu.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { commands, type InitialReadView, type PriorityIconsView, type SourcesView, type SyncStatus } from "../ipc/bindings.ts";
@@ -532,19 +532,19 @@ export function Main({
           onNewView={onNewView}
           onSaveView={
             onSaveCurrentView
-              ? () => onSaveCurrentView(layout === "board" ? "Board" : "List", viewFiltersFromList(filters))
+              ? () => onSaveCurrentView(layoutOf(layout), viewFiltersFromList(filters))
               : undefined
           }
           onUpdateView={
             activeView !== null && onUpdateActiveView
-              ? () => onUpdateActiveView(activeView, layout === "board" ? "Board" : "List", viewFiltersFromList(filters))
+              ? () => onUpdateActiveView(activeView, layoutOf(layout), viewFiltersFromList(filters))
               : undefined
           }
           onResetView={
             activeView !== null
               ? () => {
                   setFilters(filtersFromView(activeView));
-                  onViewChange(activeView.layout === "Board" ? "board" : "list");
+                  onViewChange(viewOfLayout(activeView.layout));
                 }
               : undefined
           }

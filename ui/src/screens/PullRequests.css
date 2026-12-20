@@ -1,8 +1,9 @@
 /*
  * PR list and detail (milestone 7), two panes after Linear's Reviews: the list on the left in
  * compact rows under collapsible group headers, the open (or focused) PR on the right with a top
- * bar, Overview and Files tabs, and the actions. Below a 760 px workspace only one pane shows: the
- * list, or the open PR. Semantic tokens only.
+ * bar, Overview and Files tabs, and the actions. The filter bar runs across both panes, and the
+ * list's column grows with the window. Below a 760 px workspace only one pane shows: the list (with
+ * the filter bar), or the open PR. Semantic tokens only.
  */
 
 .pr-screen {
@@ -15,6 +16,8 @@
    * the pane fell into the empty 280 px first track and the open pull request read in a sliver.
    */
   grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  row-gap: 8px;
   flex: 1;
   min-height: 0;
 }
@@ -24,7 +27,8 @@
   flex-direction: column;
   gap: 8px;
   box-sizing: border-box;
-  width: 320px;
+  grid-row: 2;
+  width: clamp(320px, 34cqi, 480px);
   min-width: 0;
   min-height: 0;
   padding-right: 12px;
@@ -35,6 +39,7 @@
 .pr-pane {
   position: relative;
   display: flex;
+  grid-row: 2;
   grid-column: 2;
   min-width: 0;
   min-height: 0;
@@ -52,8 +57,14 @@
   }
 
   .pr-screen:not(.has-open) .pr-pane,
-  .pr-screen.has-open .pr-list {
+  .pr-screen.has-open .pr-list,
+  .pr-screen.has-open .pr-filters {
     display: none;
+  }
+
+  /* The open pull request alone takes both rows. */
+  .pr-screen.has-open .pr-pane {
+    grid-row: 1 / -1;
   }
 
   /* No pull request open: the list is the only pane, so it takes the whole width. */
@@ -67,29 +78,14 @@
   }
 }
 
-/* The filters stack in the narrow pane: text, author switch, then the two menus side by side. */
+/* The filter bar: the text, the author switch and the filter menu with its chips, over both panes. */
 .filters.pr-filters {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
+  grid-row: 1;
+  grid-column: 1 / -1;
 }
 
 .pr-filters .filter-text {
-  flex: none;
-  min-width: 0;
-  max-width: none;
-}
-
-.pr-filter-menus {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.filters.pr-filters .filter-menu {
-  width: 100%;
-  max-width: none;
+  max-width: 320px;
 }
 
 .segmented {

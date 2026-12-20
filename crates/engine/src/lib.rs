@@ -8,6 +8,7 @@ pub mod clock;
 mod db;
 mod fonts;
 pub mod github;
+pub mod icon_name;
 pub mod ids;
 pub mod inbox;
 mod local;

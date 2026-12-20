@@ -13,6 +13,7 @@ import {
   openAllIssues,
 } from "./tauri-mock.ts";
 import { settled } from "./motion.ts";
+import { chooseView } from "./select.ts";
 
 // Multi-select (X, Shift ranges by keyboard and mouse, Esc/Clear) and bulk actions (S, P, M,
 // Shift+E, Shift+C) over repositories with their own options, error recovery, virtualization and
@@ -545,7 +546,7 @@ for (const view of ["list", "board"] as const) {
     await withSnapshot(page, MANY);
     await page.goto("/");
     await expect(focused(page)).toBeVisible();
-    if (view === "board") await page.getByRole("button", { name: "Board", exact: true }).click();
+    if (view === "board") await chooseView(page, "Board");
     const last =
       view === "list"
         ? row(page, 40)

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { answer, calls, emit, failure, issueView, mockIpc, PENDING, tokenRgb } from "./tauri-mock.ts";
 import { recordedExits, recordMotion, settled } from "./motion.ts";
+import { pickOption } from "./select.ts";
 
 // The PR list and detail (milestone 7), side by side: filter and open by keyboard, collapsible
 // groups, the Overview and Files tabs, the failed step from a linked issue, a refused review that
@@ -243,7 +244,7 @@ test("the comment and review boxes show their keys in the footer while focused, 
   await expect(hints.locator(".hint")).toHaveText(["R comment", "E edit", "V review", "M merge", "Esc back"]);
 });
 
-test("at the narrowest window one pane shows, and the author filter shows all four choices above the menus", async ({ page }) => {
+test("at the narrowest window one pane shows, and the filter bar keeps all four authors in its width", async ({ page }) => {
   await page.setViewportSize({ width: 720, height: 480 });
   const pr = prView(1);
   await signedIn(page, { pull_requests: [pr] }, { pr_detail: detailView(pr) });
@@ -251,15 +252,15 @@ test("at the narrowest window one pane shows, and the author filter shows all fo
   // Too narrow for two panes: the list alone, then the open PR alone.
   await expect(prDetail(page, 1)).toBeHidden();
   const others = await page.getByRole("radio", { name: "Others" }).boundingBox();
-  const repo = await page.getByRole("combobox", { name: "Repository" }).boundingBox();
   const group = await page.getByRole("radiogroup", { name: "Author" }).boundingBox();
+  const bar = page.locator(".pr-filters");
   expect(others).not.toBeNull();
-  expect(repo).not.toBeNull();
   expect(group).not.toBeNull();
-  if (others === null || repo === null || group === null) return;
-  // Inside its own frame, and clear of the repository menu.
+  if (others === null || group === null) return;
+  // Inside its own frame, and the bar does not overflow.
   expect(others.x + others.width).toBeLessThanOrEqual(group.x + group.width);
-  expect(group.y + group.height).toBeLessThanOrEqual(repo.y);
+  expect(await bar.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await expect(page.getByRole("button", { name: "Filter", exact: true })).toBeVisible();
   await page.keyboard.press("Enter");
   await expect(prDetail(page, 1)).toBeVisible();
   await expect(prList(page)).toBeHidden();
@@ -620,6 +621,32 @@ test("a detail that could not be read says so and reads again on request", async
   await description.getByRole("button", { name: "Try again" }).click();
   await expect(description).toContainText("Adds the thing.");
   await expect(description.getByRole("alert")).toHaveCount(0);
+});
+
+test("the filter bar runs over both panes, and the repository and label sit behind the filter icon", async ({ page }) => {
+  const bug = prView(31, { title: "Fix the crash", labels: [{ name: "bug", color: "d73a4a" }] });
+  const docs = prView(32, { title: "Write the docs", labels: [{ name: "docs", color: "0075ca" }] });
+  await signedIn(page, { pull_requests: [bug, docs] }, { pr_detail: detailView(bug) });
+  await goToPrs(page);
+  const pane = page.getByRole("region", { name: /^Pull request kuxyy\/pard#3[12]$/ });
+  await expect(pane).toBeVisible();
+  const bar = await page.locator(".pr-filters").boundingBox();
+  const list = await prList(page).boundingBox();
+  const detail = await pane.boundingBox();
+  if (bar === null || list === null || detail === null) throw new Error("not on screen");
+  // From the list's left edge to the detail's right edge, above both.
+  expect(Math.abs(bar.x - list.x)).toBeLessThan(2);
+  expect(bar.x + bar.width).toBeGreaterThan(detail.x + detail.width - 2);
+  expect(bar.y + bar.height).toBeLessThanOrEqual(Math.min(list.y, detail.y));
+  await shot(page, "pr-filter-bar");
+
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
+  await pickOption(page.getByRole("group", { name: "Filters" }).getByRole("combobox", { name: "Label" }), "docs");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".pr-filters .filter-chip")).toHaveText(["Label: docs"]);
+  await expect(prList(page).getByRole("option")).toHaveCount(1);
+  await page.getByRole("button", { name: "Remove filter Label: docs" }).click();
+  await expect(prList(page).getByRole("option")).toHaveCount(2);
 });
 
 test("the list sits on the left and shows its first open PR on the right without taking the keys", async ({ page }) => {

@@ -1,4 +1,5 @@
 import { Appearance } from "./screens/Appearance.tsx";
+import { loadCatalogue } from "./icons/icon-catalogue.ts";
 import { applyAppearance, DEFAULT_APPEARANCE, type AppearanceView } from "./themes/appearance.ts";
 import { CommandPalette } from "./screens/CommandPalette.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -24,7 +25,7 @@ import { useSidebarPrefs } from "./screens/use-sidebar-prefs.ts";
 import { useViews } from "./screens/use-views.ts";
 import { Views } from "./screens/Views.tsx";
 import { ViewEditor } from "./screens/ViewEditor.tsx";
-import { viewScope, type SavedView, type ViewFilters, type ViewLayout } from "./screens/saved-views.ts";
+import { viewOfLayout, viewScope, type SavedView, type ViewFilters, type ViewLayout } from "./screens/saved-views.ts";
 import { ProjectCopyDialog } from "./screens/ProjectCopyDialog.tsx";
 import { useProjectCopy } from "./screens/use-project-copy.ts";
 import { useStore } from "./store/use-store.ts";
@@ -50,6 +51,10 @@ export function App() {
   const [editing, setEditing] = useState(false);
   const [fonts, setFonts] = useState<string[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
+  // Every Keyline icon a project or a view can wear, on its own chunk, after the first paint.
+  useEffect(() => {
+    void loadCatalogue();
+  }, []);
   useEffect(() => {
     let active = true;
     commands.appearance().then((saved) => {
@@ -287,7 +292,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     setActiveViewId(savedView.id);
     setViewNonce((n) => n + 1);
     if (savedView.project_id !== null) sidebarPrefs.ensureProjectExpanded(savedView.project_id);
-    jump(savedView.layout === "Board" ? "board" : "issues");
+    const opens = viewOfLayout(savedView.layout);
+    jump(opens === "list" ? "issues" : opens);
   };
   const openSavedViewById = (id: string) => {
     const found = savedViews.find((v) => v.id === id);

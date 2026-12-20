@@ -33,7 +33,7 @@ const held = (...sources: PardProject["sources"]): PardProject => ({ id: "pp_1",
 test("a new draft starts empty, on the cube, with every chosen repository as a line", () => {
   const draft = startDraft(null, CHOSEN);
   assert.equal(draft.name, "");
-  assert.equal(draft.icon, "Cube");
+  assert.equal(draft.icon, "box");
   assert.deepEqual(draft.repos, CHOSEN);
   assert.deepEqual(draftSources(draft), []);
 });
@@ -41,8 +41,9 @@ test("a new draft starts empty, on the cube, with every chosen repository as a l
 test("an edited project starts with what it holds checked, whole or narrowed", () => {
   const draft = startDraft(held({ repo: "acme/api", label: null }, { repo: "acme/web", label: "ui" }, { repo: "acme/web", label: "bug" }), CHOSEN);
   assert.equal(draft.name, "Backend");
-  assert.equal(draft.icon, "Rocket");
+  assert.equal(draft.icon, "rocket", "a name of the first twelve becomes its Keyline name");
   assert.deepEqual(draft.picks, { "acme/api": null, "acme/web": ["ui", "bug"] });
+  assert.equal(startDraft({ ...held({ repo: "acme/api", label: null }), icon: "git-branch" }, CHOSEN).icon, "git-branch");
 });
 
 test("a repository held whole and by label counts as the whole repository", () => {

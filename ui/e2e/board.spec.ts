@@ -14,6 +14,7 @@ import {
   snap,
   openAllIssues,
 } from "./tauri-mock.ts";
+import { chooseView, viewButton } from "./select.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -67,7 +68,7 @@ const planningCalls = async (page: Page) => (await calls(page, "set_issue_planni
 async function openBoard(page: Page, snapshot: unknown = BOARD_SMALL, extra: Record<string, unknown> = {}) {
   await withWorkspace(page, snapshot, ["kuxyy/pard"], extra);
   await page.goto("/");
-  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await chooseView(page, "Board");
   await expect(board(page)).toBeVisible();
 }
 
@@ -75,17 +76,17 @@ test("List/Board switch preserves filters, focus, and selection across views", a
   await withWorkspace(page, BOARD_SMALL);
   await page.goto("/");
 
-  const listBtn = page.getByRole("button", { name: "List", exact: true });
-  const boardBtn = page.getByRole("button", { name: "Board", exact: true });
-  await expect(listBtn).toHaveAttribute("aria-pressed", "true");
-  await expect(boardBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(viewButton(page)).toHaveAccessibleName("View: List");
+  // The list has the keys once its first row is active.
+  await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
+  await expect(page.locator(".issue-row.active")).toBeVisible();
 
   await page.keyboard.press("x");
   await page.keyboard.press("j");
   await page.keyboard.press("x");
   await expect(page.getByText("2 selected")).toBeVisible();
 
-  await boardBtn.click();
+  await chooseView(page, "Board");
   await expect(board(page)).toBeVisible();
   // A column per status the repository offers, empty ones too; the two without a status of their own.
   expect(await board(page).locator(".board-col").evaluateAll((cols) => cols.map((c) => c.getAttribute("data-column")))).toEqual([
@@ -108,7 +109,7 @@ test("List/Board switch preserves filters, focus, and selection across views", a
   await expect(board(page)).toContainText("No issues match the filters.");
   await search.fill("");
 
-  await listBtn.click();
+  await chooseView(page, "List");
   await expect(page.getByRole("listbox", { name: "Issues" })).toBeVisible();
 });
 
@@ -125,7 +126,7 @@ test("a board only shows No status and Closed when an issue needs them, and Dupl
     "Done",
     "Not planned",
   ]);
-  await page.getByRole("button", { name: "List", exact: true }).click();
+  await chooseView(page, "List");
   await page.reload();
 });
 
@@ -279,7 +280,7 @@ test("two repositories offering different statuses give the columns of both, in 
   );
   await page.goto("/");
   await openAllIssues(page);
-  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await chooseView(page, "Board");
   expect(await board(page).locator(".board-col").evaluateAll((cols) => cols.map((c) => c.getAttribute("data-column")))).toEqual([
     "Backlog",
     "Todo",
@@ -300,7 +301,7 @@ test("board virtualizes 2,000 issues so only visible cards stay in the DOM", asy
   await page.goto("/");
   await expect(page.getByText("2000", { exact: true })).toBeVisible();
 
-  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await chooseView(page, "Board");
   await expect(board(page)).toBeVisible();
   await expect(boardCol(page, "Todo").locator(".board-card").first()).toBeVisible();
   const domCards = await board(page).locator(".board-card").count();
@@ -313,7 +314,7 @@ test("the filter bar fits the minimum window and four columns fit the default wi
   await page.setViewportSize({ width: 720, height: 480 });
   await page.goto("/");
   await openAllIssues(page);
-  await expect(page.getByRole("combobox", { name: "Filter by label" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Filter", exact: true })).toBeVisible();
   const bar = page.locator(".filters");
   expect(await bar.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
   expect(await bar.locator(".filter-text").evaluate((node) => node.clientWidth)).toBeGreaterThan(130);

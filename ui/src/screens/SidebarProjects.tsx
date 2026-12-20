@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { PlusIcon } from "../icons/GitHubIcons.tsx";
-import { CloudAlertIcon, CloudIcon, CloudOffIcon, IssuesIcon, SidebarChevron, ViewsIcon } from "../icons/NavIcons.tsx";
-import { ProjectIcon, UnfiledIcon } from "../icons/ProjectIcons.tsx";
+import { CloudAlertIcon, CloudIcon, CloudOffIcon, IssuesIcon, SidebarChevron } from "../icons/NavIcons.tsx";
+import { ProjectIcon, SavedViewIcon, UnfiledIcon } from "../icons/ProjectIcons.tsx";
 import { pressed } from "../shortcuts/registry.ts";
 import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.tsx";
 import { menuAt } from "./context-menu.ts";
@@ -308,7 +308,7 @@ export function SidebarProjects({
                                 openViewMenu(view, e.currentTarget, null);
                               }}
                             >
-                              <ViewsIcon />
+                              <SavedViewIcon icon={view.icon} />
                               <span className="sidebar-label">{view.name}</span>
                             </button>
                           )}

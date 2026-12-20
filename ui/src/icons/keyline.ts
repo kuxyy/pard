@@ -10,6 +10,10 @@
 export interface Drawing {
   readonly paths: readonly string[];
   readonly fills?: readonly string[];
+  /** Solid shapes with holes (`fill-rule: evenodd`), from the full catalogue. */
+  readonly evenOdd?: readonly string[];
+  /** Strokes Keyline draws at 1.5 instead of 2, from the full catalogue. */
+  readonly thin?: readonly string[];
 }
 
 export const KEYLINE = {
@@ -175,6 +179,9 @@ export const KEYLINE = {
     paths: [
       "M5 12H19M11.995 19.005V5.005",
     ],
+  },
+  listFilter: {
+    paths: ["M2 6L22 6M6 12L18 12M10 18L14 18"],
   },
   calendar: {
     paths: [
