@@ -77,6 +77,9 @@ test("List/Board switch preserves filters, focus, and selection across views", a
   await page.goto("/");
 
   await expect(viewButton(page)).toHaveAccessibleName("View: List");
+  // The list has the keys once its first row is active.
+  await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
+  await expect(page.locator(".issue-row.active")).toBeVisible();
 
   await page.keyboard.press("x");
   await page.keyboard.press("j");
