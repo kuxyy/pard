@@ -1,15 +1,15 @@
 import "./ProjectEditor.css";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { commands, type LabelView, type ProjectIconView } from "../ipc/bindings.ts";
+import { commands, type LabelView } from "../ipc/bindings.ts";
 import { parseRefusal, type Refusal } from "../ipc/use-event.ts";
 import { CloseIcon } from "../icons/NavIcons.tsx";
-import { ProjectIcon } from "../icons/ProjectIcons.tsx";
-import { PROJECT_ICONS } from "../icons/project-icons.ts";
+import { PROJECT_DEFAULT_ICON } from "../icons/catalogue.ts";
 import { chips, pressed } from "../shortcuts/registry.ts";
 import type { Issue } from "../store/store.ts";
 import { DialogShell } from "./DialogShell.tsx";
 import { EmptyState } from "./EmptyState.tsx";
+import { IconPicker } from "./IconPicker.tsx";
 import { ChoiceMenu, type Anchor } from "./FieldMenu.tsx";
 import { labelColor } from "./issue-detail.ts";
 import { plural } from "./sync-info.ts";
@@ -53,8 +53,6 @@ interface Props {
 const NO_MATCH = "No repository matches.";
 const ALL = "all";
 const SOME = "labels";
-/** Icons per row of the grid, for the vertical arrows. */
-const ICON_COLUMNS = 4;
 
 /**
  * The project editor (ADR-0013): a dialog with the icon, the name and what goes in. `Ctrl+Enter`
@@ -67,7 +65,6 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [tried, setTried] = useState(false);
   const [asking, setAsking] = useState(false);
-  const [iconOpen, setIconOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<{ repo: string; anchor: Anchor; opener: HTMLElement } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -136,7 +133,6 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
     }
   };
 
-  const iconName = draft.icon;
   return (
     <DialogShell
       titleId={titleId}
@@ -170,14 +166,10 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
 
         <div className="project-editor-name">
           <IconPicker
-            icon={iconName}
-            open={iconOpen}
-            onOpen={() => setIconOpen(true)}
-            onClose={() => setIconOpen(false)}
-            onPick={(icon) => {
-              edit(setIcon(draft, icon));
-              setIconOpen(false);
-            }}
+            icon={draft.icon}
+            fallback={PROJECT_DEFAULT_ICON}
+            label="Project icon"
+            onPick={(icon) => edit(setIcon(draft, icon))}
           />
           <input
             ref={nameField}
@@ -440,109 +432,6 @@ function LabelMenu({ repo, anchor, known, taken, onPick, onClose }: {
       onPick={(choice) => onPick(choice.name)}
       onClose={onClose}
     />
-  );
-}
-
-/** The icon button and its grid: a radio group the arrows walk, `Enter` or `Space` pick. */
-function IconPicker({ icon, open, onOpen, onClose, onPick }: {
-  icon: ProjectIconView;
-  open: boolean;
-  onOpen: () => void;
-  onClose: () => void;
-  onPick: (icon: ProjectIconView) => void;
-}) {
-  const button = useRef<HTMLButtonElement>(null);
-  const grid = useRef<HTMLDivElement>(null);
-  const [at, setAt] = useState(PROJECT_ICONS.indexOf(icon));
-  const gridId = useId();
-  useLayoutEffect(() => {
-    if (open) grid.current?.querySelectorAll<HTMLElement>('[role="radio"]')[at]?.focus();
-  }, [open, at]);
-  const close = () => {
-    onClose();
-    button.current?.focus();
-  };
-  const move = (to: number) => setAt(Math.min(Math.max(to, 0), PROJECT_ICONS.length - 1));
-  const onKey = (e: KeyboardEvent) => {
-    if (pressed(e, "grid.right")) {
-      e.preventDefault();
-      move(at + 1);
-    } else if (pressed(e, "grid.left")) {
-      e.preventDefault();
-      move(at - 1);
-    } else if (pressed(e, "grid.down")) {
-      e.preventDefault();
-      move(at + ICON_COLUMNS);
-    } else if (pressed(e, "grid.up")) {
-      e.preventDefault();
-      move(at - ICON_COLUMNS);
-    } else if (pressed(e, "dialog.cancel")) {
-      e.preventDefault();
-      e.stopPropagation();
-      close();
-    } else if (pressed(e, "dialog.next", "dialog.previous")) {
-      e.preventDefault();
-      e.stopPropagation();
-      close();
-    }
-  };
-  return (
-    <div
-      className="project-editor-icon"
-      onBlur={(e) => {
-        if (open && !e.currentTarget.contains(e.relatedTarget)) onClose();
-      }}
-    >
-      <Tooltip label={`Icon: ${icon}`}>
-        {(trigger) => (
-          <button
-            ref={button}
-            type="button"
-            className="icon-button hoverable project-editor-icon-button"
-            aria-label={`Icon: ${icon}`}
-            aria-haspopup="true"
-            aria-expanded={open}
-            aria-controls={open ? gridId : undefined}
-            onClick={() => {
-              setAt(PROJECT_ICONS.indexOf(icon));
-              if (open) close();
-              else onOpen();
-            }}
-            {...trigger}
-          >
-            <ProjectIcon icon={icon} />
-          </button>
-        )}
-      </Tooltip>
-      {open && (
-        <div
-          ref={grid}
-          id={gridId}
-          className="project-editor-grid surface"
-          role="radiogroup"
-          aria-label="Icon"
-          onKeyDown={onKey}
-        >
-          {PROJECT_ICONS.map((name, index) => (
-            <button
-              key={name}
-              type="button"
-              role="radio"
-              aria-checked={name === icon}
-              aria-label={name}
-              tabIndex={index === at ? 0 : -1}
-              className={`icon-button hoverable${name === icon ? " chosen" : ""}`}
-              onClick={() => {
-                onPick(name);
-                button.current?.focus();
-              }}
-            >
-              <ProjectIcon icon={name} />
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
   );
 }
 

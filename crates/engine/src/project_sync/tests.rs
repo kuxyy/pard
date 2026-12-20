@@ -9,9 +9,10 @@ use super::file::FILE_PATH;
 use super::{ProjectSync, ProjectSyncError, ProjectSyncStatus, SyncTarget, store};
 use crate::clock::{FakeClock, Timestamp};
 use crate::github::{FakeGithub, FileQuery, FileRead, Github, GithubError, HoldPoint, Usage};
+use crate::icon_name::IconName;
 use crate::ids::IdGenerator;
 use crate::model::RepoRef;
-use crate::pard_projects::{PardProject, PardProjectDraft, ProjectIcon, ProjectSource};
+use crate::pard_projects::{PardProject, PardProjectDraft, ProjectSource};
 use crate::{Advanced, Attention, Config, Deps, Engine, Entity, Sources};
 
 const START: Timestamp = Timestamp(1_796_774_400_000);
@@ -178,7 +179,7 @@ fn draft(id: Option<&str>, name: &str) -> PardProjectDraft {
     PardProjectDraft {
         id: id.map(str::to_string),
         name: name.to_string(),
-        icon: ProjectIcon::Cube,
+        icon: IconName::project("box"),
         sources: vec![ProjectSource {
             repo: repo("acme/api"),
             label: None,
@@ -739,7 +740,7 @@ async fn a_repository_that_already_holds_a_file_is_merged_with_the_projects_here
     names.sort();
     assert_eq!(names, ["Already there", "Mine"]);
     let there = a.projects().into_iter().find(|p| p.id == "pp_x").unwrap();
-    assert_eq!(there.icon, ProjectIcon::Rocket);
+    assert_eq!(there.icon, IconName::project("rocket"));
     assert_eq!(there.sources[0].label.as_deref(), Some("bug"));
     assert!(file(&github).contains("Mine"));
     assert!(file(&github).contains("Already there"));
@@ -755,10 +756,10 @@ async fn two_projects_with_the_same_name_made_on_two_computers_both_stay_and_bot
     assert_eq!(a.projects(), b.projects());
     // Its name did not change, so the name rule does not stop an edit of something else.
     let mut edit = draft(Some(&on_a), "Same name");
-    edit.icon = ProjectIcon::Rocket;
+    edit.icon = IconName::project("rocket");
     a.engine.save_pard_project(edit).unwrap();
     let mut edit = draft(Some(&on_b), "Same name");
-    edit.icon = ProjectIcon::Bolt;
+    edit.icon = IconName::project("zap");
     a.engine.save_pard_project(edit).unwrap();
     // A name that changes still has to be free, and so does a new one.
     let error = a
@@ -1461,7 +1462,7 @@ async fn an_icon_this_build_does_not_know_keeps_its_name_through_a_merge() {
     converge(&[&a]).await;
     assert_eq!(
         a.projects().iter().find(|p| p.id == "pp_x").unwrap().icon,
-        ProjectIcon::Cube,
+        IconName::project("box"),
         "it shows as the cube"
     );
     let text = file(&github);

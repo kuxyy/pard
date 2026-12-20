@@ -3,7 +3,7 @@ import { commands } from "../ipc/bindings.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
 import { ChevronIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
 import { isTyping } from "../shortcuts/go.ts";
-import { Select } from "./Select.tsx";
+import { FilterMenu } from "./FilterMenu.tsx";
 import { issueById, prByKey, prKey, type PullRequest, type Store } from "../store/store.ts";
 import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.tsx";
 import { menuAt } from "./context-menu.ts";
@@ -226,58 +226,66 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
 
   return (
     <div className={open === null ? "pr-screen" : "pr-screen has-open"}>
-      <div className="pr-list">
-        <div className="filters pr-filters" role="search">
-          <label className="search filter-text">
-            <input
-              ref={search}
-              className="field"
-              type="search"
-              aria-label="Filter pull requests"
-              placeholder="Filter"
-              value={filters.text}
-              onChange={(e) => setFilters({ ...filters, text: e.target.value })}
-              onKeyDown={(e) => {
-                if (pressed(e, "field.leave", "field.submit", "field.down")) {
-                  e.preventDefault();
-                  const escape = pressed(e, "field.leave");
-                  if (escape && filters.text !== "") setFilters({ ...filters, text: "" });
-                  if (!escape || filters.text === "") rows.current?.focus();
-                }
-              }}
-            />
-          </label>
-          <div className="segmented pr-authors" role="radiogroup" aria-label="Author">
-            {AUTHORS.map((a) => (
-              <button
-                key={a.label}
-                type="button"
-                role="radio"
-                aria-checked={filters.author === a.value}
-                className={filters.author === a.value ? "segment on" : "segment"}
-                onClick={() => setFilters({ ...filters, author: a.value })}
-              >
-                {a.label}
-              </button>
-            ))}
-          </div>
-          <div className="pr-filter-menus">
-            <Select
-              className="field filter-menu"
-              aria-label="Repository"
-              value={filters.repo ?? ""}
-              onChange={(value) => setFilters({ ...filters, repo: value === "" ? null : value })}
-              options={[{ value: "", label: "All repositories" }, ...choices.repos.map((r) => ({ value: r, label: r }))]}
-            />
-            <Select
-              className="field filter-menu"
-              aria-label="Label"
-              value={filters.label ?? ""}
-              onChange={(value) => setFilters({ ...filters, label: value === "" ? null : value })}
-              options={[{ value: "", label: "All labels" }, ...choices.labels.map((l) => ({ value: l, label: l }))]}
-            />
-          </div>
+      <div className="filters pr-filters" role="search">
+        <label className="search filter-text">
+          <input
+            ref={search}
+            className="field"
+            type="search"
+            aria-label="Filter pull requests"
+            placeholder="Filter"
+            value={filters.text}
+            onChange={(e) => setFilters({ ...filters, text: e.target.value })}
+            onKeyDown={(e) => {
+              if (pressed(e, "field.leave", "field.submit", "field.down")) {
+                e.preventDefault();
+                const escape = pressed(e, "field.leave");
+                if (escape && filters.text !== "") setFilters({ ...filters, text: "" });
+                if (!escape || filters.text === "") rows.current?.focus();
+              }
+            }}
+          />
+        </label>
+        <div className="segmented pr-authors" role="radiogroup" aria-label="Author">
+          {AUTHORS.map((a) => (
+            <button
+              key={a.label}
+              type="button"
+              role="radio"
+              aria-checked={filters.author === a.value}
+              className={filters.author === a.value ? "segment on" : "segment"}
+              onClick={() => setFilters({ ...filters, author: a.value })}
+            >
+              {a.label}
+            </button>
+          ))}
         </div>
+        <FilterMenu
+          fields={[
+            {
+              id: "repo",
+              label: "Repository",
+              name: "Repository",
+              value: filters.repo,
+              any: "All repositories",
+              options: choices.repos.map((r) => ({ value: r, label: r })),
+              chip: filters.repo === null ? null : `Repository: ${filters.repo}`,
+            },
+            {
+              id: "label",
+              label: "Label",
+              name: "Label",
+              value: filters.label,
+              any: "All labels",
+              options: choices.labels.map((l) => ({ value: l, label: l })),
+              chip: filters.label === null ? null : `Label: ${filters.label}`,
+            },
+          ]}
+          onSet={(id, value) => setFilters({ ...filters, [id === "repo" ? "repo" : "label"]: value })}
+          onClear={() => setFilters({ ...filters, repo: null, label: null })}
+        />
+      </div>
+      <div className="pr-list">
         <div
           className="pr-rows"
           ref={rows}

@@ -1,7 +1,7 @@
 //! Saved views: named, reusable issue filters and layouts kept in `state.db`.
 //!
-//! A view targets either one pard project or All issues (`project_id = None`), carries a layout
-//! (`List` or `Board`) and filters, and can be pinned so it shows in the sidebar (inside its
+//! A view targets either one pard project or All issues (`project_id = None`), wears an icon,
+//! carries a layout (`List`, `Board`, `Timeline` or `Split`) and filters, and can be pinned so it shows in the sidebar (inside its
 //! project, or under Views when global).
 
 use std::sync::Arc;
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::Timestamp;
 use crate::db::{DbError, Writer};
+use crate::icon_name::IconName;
 use crate::ids::IdGenerator;
 use crate::replica::Changed;
 
@@ -24,6 +25,8 @@ pub enum ViewLayout {
     #[default]
     List,
     Board,
+    Timeline,
+    Split,
 }
 
 impl ViewLayout {
@@ -31,12 +34,16 @@ impl ViewLayout {
         match self {
             ViewLayout::List => "list",
             ViewLayout::Board => "board",
+            ViewLayout::Timeline => "timeline",
+            ViewLayout::Split => "split",
         }
     }
 
     pub fn parse(value: &str) -> Self {
         match value {
             "board" => ViewLayout::Board,
+            "timeline" => ViewLayout::Timeline,
+            "split" => ViewLayout::Split,
             _ => ViewLayout::List,
         }
     }
@@ -87,6 +94,7 @@ impl ViewFilters {
 pub struct SavedView {
     pub id: String,
     pub name: String,
+    pub icon: IconName,
     /// `None` is All issues; `Some(id)` belongs to that pard project.
     pub project_id: Option<String>,
     /// Pinned views appear in the sidebar (inside their project, or under Views when global).
@@ -100,6 +108,7 @@ pub struct SavedView {
 pub struct SavedViewDraft {
     pub id: Option<String>,
     pub name: String,
+    pub icon: IconName,
     pub project_id: Option<String>,
     pub pinned: bool,
     pub layout: ViewLayout,
@@ -155,7 +164,7 @@ pub(crate) fn list(state: &Writer) -> Result<Vec<SavedView>, DbError> {
 
 pub(crate) fn live_views(c: &Connection) -> rusqlite::Result<Vec<SavedView>> {
     c.prepare(
-        "SELECT id, name, project_id, pinned, layout, filters FROM saved_view
+        "SELECT id, name, project_id, pinned, layout, filters, icon FROM saved_view
          ORDER BY position, id",
     )?
     .query_map([], |r| {
@@ -164,6 +173,7 @@ pub(crate) fn live_views(c: &Connection) -> rusqlite::Result<Vec<SavedView>> {
         Ok(SavedView {
             id: r.get(0)?,
             name: r.get(1)?,
+            icon: IconName::view(&r.get::<_, String>(6)?),
             project_id: r.get(2)?,
             pinned: r.get::<_, i64>(3)? != 0,
             layout: ViewLayout::parse(&r.get::<_, String>(4)?),
@@ -244,6 +254,7 @@ fn save_in(
     let id = match current {
         Some(v)
             if v.name == name
+                && v.icon == draft.icon
                 && v.project_id == project_id
                 && v.pinned == draft.pinned
                 && v.layout == draft.layout
@@ -258,7 +269,7 @@ fn save_in(
             tx.execute(
                 "UPDATE saved_view
                  SET name = ?2, project_id = ?3, pinned = ?4, layout = ?5, filters = ?6,
-                     updated_at = max(?7, updated_at + 1)
+                     updated_at = max(?7, updated_at + 1), icon = ?8
                  WHERE id = ?1",
                 params![
                     v.id,
@@ -267,7 +278,8 @@ fn save_in(
                     i64::from(draft.pinned),
                     draft.layout.as_str(),
                     filters_json,
-                    now
+                    now,
+                    draft.icon.as_str()
                 ],
             )?;
             v.id.clone()
@@ -275,9 +287,10 @@ fn save_in(
         None => {
             let id = format!("sv_{}", ids.next());
             tx.execute(
-                "INSERT INTO saved_view (id, name, project_id, pinned, layout, filters, position, updated_at)
+                "INSERT INTO saved_view
+                     (id, name, project_id, pinned, layout, filters, position, updated_at, icon)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6,
-                         (SELECT COALESCE(MAX(position) + 1, 0) FROM saved_view), ?7)",
+                         (SELECT COALESCE(MAX(position) + 1, 0) FROM saved_view), ?7, ?8)",
                 params![
                     id,
                     name,
@@ -285,7 +298,8 @@ fn save_in(
                     i64::from(draft.pinned),
                     draft.layout.as_str(),
                     filters_json,
-                    now
+                    now,
+                    draft.icon.as_str()
                 ],
             )?;
             id

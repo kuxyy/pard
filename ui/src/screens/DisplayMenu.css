@@ -1,4 +1,0 @@
-/* The Display menu opens from its button's right edge (base.css › Surfaces and motion). */
-.display .menu.surface {
-  --surface-origin: top right;
-}

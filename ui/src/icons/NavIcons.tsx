@@ -110,6 +110,11 @@ export function ViewsIcon() {
   return <Icon className={NAV} drawing={KEYLINE.layers} />;
 }
 
+/** Keyline `list-filter`: the issue list's filter menu. */
+export function FilterIcon() {
+  return <Icon className={NAV} drawing={KEYLINE.listFilter} />;
+}
+
 /** Keyline `pin`: pin/favorite a view to the sidebar. */
 export function PinIcon({ className }: { className?: string }) {
   return <Icon className={className ? `${NAV} ${className}` : NAV} drawing={KEYLINE.pin} />;

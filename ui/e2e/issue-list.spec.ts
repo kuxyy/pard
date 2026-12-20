@@ -14,7 +14,7 @@ import {
   snap,
   tokenRgb,
 } from "./tauri-mock.ts";
-import { expectOptions, pickOption } from "./select.ts";
+import { expectOptions, pickOption, issueFilter, viewButton } from "./select.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -170,10 +170,10 @@ test("/ focuses the text filter, letters type there, and Esc clears it, then lea
 test("the label and priority menus filter the list", async ({ page }) => {
   await withSnapshot(page, SMALL);
   await page.goto("/");
-  await pickOption(page.getByRole("combobox", { name: "Filter by label" }), "bug");
+  await pickOption(await issueFilter(page, "Filter by label"), "bug");
   await expect.poll(() => rowTexts(page)).toEqual(["[In progress1]", "kuxyy/pard#1"]);
-  await pickOption(page.getByRole("combobox", { name: "Filter by label" }), "Any label");
-  const priority = page.getByRole("combobox", { name: "Filter by priority" });
+  await pickOption(await issueFilter(page, "Filter by label"), "Any label");
+  const priority = await issueFilter(page, "Filter by priority");
   await pickOption(priority, "No priority");
   await expect.poll(() => rowTexts(page)).toEqual([
     "[Done1]",
@@ -192,7 +192,7 @@ test("the label and priority menus filter the list", async ({ page }) => {
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#5");
 });
 
-test("the Display menu switches the priority icons between lines and bars and keeps the choice", async ({ page }) => {
+test("the view menu's split row switches the priority icons between lines and bars and keeps the choice", async ({ page }) => {
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
@@ -207,33 +207,42 @@ test("the Display menu switches the priority icons between lines and bars and ke
   await expect(icon).toHaveAttribute("data-style", "Bars");
   await expect(icon).toHaveClass(/urgent/);
 
-  // By keyboard: the button opens the menu on the chosen style, arrows move, Enter picks.
-  await page.getByRole("button", { name: "Display" }).focus();
+  // By keyboard: the view button opens its menu on the view; down past the four views lands on
+  // the split row at the chosen style, left and right move between its halves, Enter picks.
+  await viewButton(page).focus();
   await page.keyboard.press("Enter");
-  const menu = page.getByRole("menu", { name: "Display" });
-  // It hangs from the button's right edge, so it grows from that corner (screens/DisplayMenu.css).
+  const menu = page.getByRole("menu", { name: "View" });
+  // It hangs from the button's right edge, so it grows from that corner (ViewSwitcher.css).
   await expect(menu).toHaveCSS("transform-origin", "210px 0px");
-  await expect(menu.getByRole("menuitemradio", { name: "Bars" })).toHaveAttribute("aria-checked", "true");
-  await expect(menu.getByRole("menuitemradio", { name: "Bars" })).toBeFocused();
+  const row = menu.getByRole("group", { name: "Priority icons" });
+  await expect(row.getByRole("menuitemradio", { name: "Bars" })).toHaveAttribute("aria-checked", "true");
+  await expect(menu.getByRole("menuitemradio", { name: "List" })).toBeFocused();
+  for (let n = 0; n < 4; n++) await page.keyboard.press("ArrowDown");
+  await expect(row.getByRole("menuitemradio", { name: "Bars" })).toBeFocused();
+  // The two halves sit side by side on one row.
+  const lines = await row.getByRole("menuitemradio", { name: "Lines" }).boundingBox();
+  const bars = await row.getByRole("menuitemradio", { name: "Bars" }).boundingBox();
+  expect(lines && bars && Math.abs(lines.y - bars.y) < 1 && lines.x < bars.x).toBe(true);
   await snap(page, "test-results/display-menu.png");
-  await page.keyboard.press("ArrowDown");
-  await expect(menu.getByRole("menuitemradio", { name: "Lines" })).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(row.getByRole("menuitemradio", { name: "Lines" })).toBeFocused();
   // The list underneath does not move while the menu has the keys.
   const before = await selected(page).getAttribute("data-key");
   await page.keyboard.press("Enter");
   await expect(menu).toHaveCount(0);
   await expect(selected(page)).toHaveAttribute("data-key", before ?? "");
   await expect(icon).toHaveAttribute("data-style", "Lines");
-  await expect(page.getByRole("button", { name: "Display" })).toBeFocused();
+  await expect(viewButton(page)).toBeFocused();
+  await expect(viewButton(page)).toHaveAccessibleName("View: List");
   expect((await calls(page, "set_priority_icons")).map((c) => c.args)).toEqual([{ icons: "Lines" }]);
   await snap(page, "test-results/issue-list-lines.png");
 
   // Esc closes without a change; a click picks.
-  await page.getByRole("button", { name: "Display" }).click();
+  await viewButton(page).click();
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
-  await page.getByRole("button", { name: "Display" }).click();
-  await menu.getByRole("menuitemradio", { name: "Bars" }).click();
+  await viewButton(page).click();
+  await row.getByRole("menuitemradio", { name: "Bars" }).click();
   await expect(icon).toHaveAttribute("data-style", "Bars");
   expect(await calls(page, "set_priority_icons")).toHaveLength(2);
   await snap(page, "test-results/issue-list-bars.png");
@@ -327,20 +336,20 @@ test("the repositories' own options drive the list: status order, priority marke
   await snap(page, "test-results/issue-list-mapped.png");
 
   // The milestone menu lists the repositories' milestones once each, dated first, and filters.
-  const milestone = page.getByRole("combobox", { name: "Filter by milestone" });
+  const milestone = await issueFilter(page, "Filter by milestone");
   await expectOptions(milestone, ["Any milestone", "No milestone", "v1", "v2"]);
   await pickOption(milestone, "v1");
   await expect.poll(() => rowTexts(page)).toEqual(["[Doing1]", "kuxyy/pard#2", "[Shipped1]", "kuxyy/pard#4"]);
   await pickOption(milestone, "No milestone");
   await expect.poll(() => rowTexts(page)).toEqual(["[Doing1]", "acme/elsewhere#9", "[Backlog1]", "kuxyy/pard#3"]);
-  // Esc gives the keys back to the list.
+  // Esc closes the filter menu and gives the focus back to its button.
   await milestone.focus();
   await page.keyboard.press("Escape");
-  await expect(issues(page)).toBeFocused();
-  await pickOption(milestone, "Any milestone");
+  await expect(page.getByRole("button", { name: "Filter, 1 on" })).toBeFocused();
+  await pickOption(await issueFilter(page, "Filter by milestone"), "Any milestone");
   await expect(page.getByText("5", { exact: true })).toBeVisible();
   // The priority menu offers the repositories' options in their own order.
-  await expectOptions(page.getByRole("combobox", { name: "Filter by priority" }), [
+  await expectOptions(await issueFilter(page, "Filter by priority"), [
     "Any priority",
     "No priority",
     "P0",
@@ -348,7 +357,7 @@ test("the repositories' own options drive the list: status order, priority marke
     "P3",
     "Média",
   ]);
-  await pickOption(page.getByRole("combobox", { name: "Filter by priority" }), "P0");
+  await pickOption(await issueFilter(page, "Filter by priority"), "P0");
   await expect.poll(() => rowTexts(page)).toEqual(["[Review1]", "kuxyy/pard#1"]);
 });
 

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { calls, EMPTY_SNAPSHOT, milestoneView, mockIpc, PARD_PLANNING, plannedView, snap, tokenRgb } from "./tauri-mock.ts";
 import { recordMotion, recordedExits, settled } from "./motion.ts";
+import { chooseView } from "./select.ts";
 
 // The context menu of an issue row, in the list and on the board (docs/design.md › Context menu):
 // a right click, Shift+F10 or the menu key, then the keys of a menu.
@@ -230,7 +231,7 @@ test("on a selected row it acts on the selection, as the bulk bar does; outside 
 
 test("the board's cards have the same menu, by mouse and by keyboard", async ({ page }) => {
   await open(page);
-  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await chooseView(page, "Board");
   const board = page.getByRole("listbox", { name: "Issues board" });
   await board.locator('[data-key="kuxyy/pard#2"]').click({ button: "right" });
   await expect(menu(page, "kuxyy/pard#2")).toBeFocused();
@@ -284,18 +285,25 @@ test("closing keeps the menu, and its submenu, in the page until the exit transi
 });
 
 test("near the bottom edge the keyboard menu opens above its row, never over it", async ({ page }) => {
-  await open(page);
-  // The third row has a whole menu's room above it.
-  await page.keyboard.press("j");
-  await page.keyboard.press("j");
-  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
-  const box = await row(page, 3).boundingBox();
+  await open(page, {
+    ...SNAPSHOT,
+    issues: [
+      ...SNAPSHOT.issues,
+      plannedView(4, "Fourth issue", {}, { updated_at: "2026-12-05T00:00:00Z" }),
+      plannedView(5, "Fifth issue", {}, { updated_at: "2026-12-04T00:00:00Z" }),
+    ],
+  });
+  // The fifth row has a whole menu's room above it (the filter bar is one line since its menus
+  // went behind one icon).
+  for (let n = 0; n < 4; n += 1) await page.keyboard.press("j");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#5");
+  const box = await row(page, 5).boundingBox();
   if (!box) throw new Error("no row");
   await page.setViewportSize({ width: 1200, height: Math.ceil(box.y + box.height) + 60 });
   // A resize closes an open menu, so let the page hear this one before opening.
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   await page.keyboard.press("Shift+F10");
-  const list = menu(page, "kuxyy/pard#3");
+  const list = menu(page, "kuxyy/pard#5");
   await settled(list);
   const placed = await list.boundingBox();
   if (!placed) throw new Error("no menu");

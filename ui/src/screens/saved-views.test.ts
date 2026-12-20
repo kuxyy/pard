@@ -5,11 +5,13 @@ import {
   filtersFromView,
   groupViewsByScope,
   hasActiveFilters,
+  layoutOf,
   pinnedGlobalViews,
   pinnedViewsForProject,
   summarizeView,
   viewDiffers,
   viewFiltersFromList,
+  viewOfLayout,
   viewScope,
   withoutSavedView,
   withSavedView,
@@ -27,6 +29,7 @@ const PROJECTS: PardProject[] = [
 const VIEW_A: SavedView = {
   id: "sv_1",
   name: "Urgent bugs",
+  icon: "layers",
   project_id: "pp_api",
   pinned: true,
   layout: "Board",
@@ -36,6 +39,7 @@ const VIEW_A: SavedView = {
 const VIEW_B: SavedView = {
   id: "sv_2",
   name: "Backlog triage",
+  icon: "layers",
   project_id: "pp_api",
   pinned: false,
   layout: "List",
@@ -45,6 +49,7 @@ const VIEW_B: SavedView = {
 const VIEW_GLOBAL: SavedView = {
   id: "sv_3",
   name: "My release",
+  icon: "layers",
   project_id: null,
   pinned: true,
   layout: "List",
@@ -82,13 +87,23 @@ test("filters round-trip and detect diffs cleanly", () => {
   const listFilters = filtersFromView(VIEW_A);
   assert.equal(hasActiveFilters(NO_FILTERS), false);
   assert.equal(hasActiveFilters(listFilters), true);
-  assert.equal(viewDiffers(VIEW_A, listFilters, true), false);
-  assert.equal(viewDiffers(VIEW_A, listFilters, false), true);
-  assert.equal(viewDiffers(VIEW_A, { ...listFilters, label: "docs" }, true), true);
+  assert.equal(viewDiffers(VIEW_A, listFilters, "board"), false);
+  assert.equal(viewDiffers(VIEW_A, listFilters, "list"), true);
+  assert.equal(viewDiffers(VIEW_A, listFilters, "timeline"), true);
+  assert.equal(viewDiffers(VIEW_A, { ...listFilters, label: "docs" }, "board"), true);
+  assert.equal(viewDiffers({ ...VIEW_A, layout: "Split" }, listFilters, "split"), false);
   assert.deepEqual(viewFiltersFromList(listFilters), VIEW_A.filters);
 });
 
+test("each of the four ways to look at issues is a layout a view keeps, and back", () => {
+  for (const view of ["list", "board", "timeline", "split"] as const) {
+    assert.equal(viewOfLayout(layoutOf(view)), view);
+  }
+  assert.equal(layoutOf("timeline"), "Timeline");
+});
+
 test("summarizeView produces concise readable filter parts", () => {
+  assert.deepEqual(summarizeView({ layout: "Timeline", filters: EMPTY_VIEW_FILTERS }), ["Timeline"]);
   assert.deepEqual(summarizeView(VIEW_A), ["Board", "Status: In progress", "Priority: P0", "Label: bug"]);
   assert.deepEqual(summarizeView(VIEW_B), ["No priority"]);
   assert.deepEqual(summarizeView({ layout: "List", filters: EMPTY_VIEW_FILTERS }), ["All issues"]);

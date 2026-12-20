@@ -1,7 +1,8 @@
 // The draft behind the project editor (ADR-0013), apart from React: what is checked, what Save
 // sends, what leaving would lose, and where an engine refusal is shown. Pure.
 
-import type { PardProjectDraftView_Serialize, ProjectIconView } from "../ipc/bindings.ts";
+import type { PardProjectDraftView_Serialize } from "../ipc/bindings.ts";
+import { iconName, PROJECT_DEFAULT_ICON } from "../icons/catalogue.ts";
 import type { Refusal } from "../ipc/use-event.ts";
 import type { Issue } from "../store/store.ts";
 import { projectIssues, type PardProject, type ProjectSource } from "./project-sources.ts";
@@ -18,7 +19,8 @@ const SEARCH_OVER = 8;
  */
 export interface Draft {
   name: string;
-  icon: ProjectIconView;
+  /** A Keyline icon name. */
+  icon: string;
   /** One line per repository, in order: the chosen ones, then those only the project still holds. */
   repos: readonly string[];
   /** The lines of `repos` that Sources no longer has: they can only be removed. */
@@ -30,7 +32,7 @@ const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCas
 
 /** The draft to start from: empty for a new project, what `project` holds for an edit. */
 export function startDraft(project: PardProject | null, chosen: readonly string[]): Draft {
-  if (project === null) return { name: "", icon: "Cube", repos: chosen, unchosen: [], picks: {} };
+  if (project === null) return { name: "", icon: PROJECT_DEFAULT_ICON, repos: chosen, unchosen: [], picks: {} };
   const picks: Record<string, readonly string[] | null> = {};
   for (const source of project.sources) {
     // A chosen repository takes the spelling of Sources, which is what its line shows.
@@ -40,14 +42,14 @@ export function startDraft(project: PardProject | null, chosen: readonly string[
     else picks[repo] = [...(before ?? []), source.label];
   }
   const unchosen = Object.keys(picks).filter((repo) => !chosen.some((c) => same(c, repo)));
-  return { name: project.name, icon: project.icon, repos: [...chosen, ...unchosen], unchosen, picks };
+  return { name: project.name, icon: iconName(project.icon), repos: [...chosen, ...unchosen], unchosen, picks };
 }
 
 export function setName(draft: Draft, name: string): Draft {
   return { ...draft, name: name.slice(0, NAME_MAX) };
 }
 
-export function setIcon(draft: Draft, icon: ProjectIconView): Draft {
+export function setIcon(draft: Draft, icon: string): Draft {
   return { ...draft, icon };
 }
 

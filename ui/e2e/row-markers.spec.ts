@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { calls, EMPTY_SNAPSHOT, mockIpc, PARD_PLANNING, plannedView } from "./tauri-mock.ts";
+import { issueFilter } from "./select.ts";
 
 // A click on a row's priority or status opens that field's menu, and a row changed in pard stays
 // where it was until an issue is opened, the view or a filter changes (owner, 2026-12-19).
@@ -67,9 +68,12 @@ test("a click on the status opens its menu; the row keeps its place until an iss
 
 test("a click on the priority opens its menu; a filtered row stays until the filter changes", async ({ page }) => {
   await start(page);
-  await page.getByRole("combobox", { name: "Filter by priority" }).click();
+  await (await issueFilter(page, "Filter by priority")).click();
   await page.getByRole("option", { name: "P2", exact: true }).click();
   await expect(row(page, 3)).toBeHidden();
+  // The filter menu closes, and its chip stays.
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Remove filter Priority: P2" })).toBeVisible();
 
   await row(page, 2).locator(".priority-marker").click();
   await expect(menu(page)).toBeVisible();
@@ -81,9 +85,9 @@ test("a click on the priority opens its menu; a filtered row stays until the fil
   await expect(row(page, 2).locator(".priority-marker")).toHaveAttribute("aria-label", "P1");
   await expect(row(page, 2)).toBeVisible();
 
-  await page.getByRole("combobox", { name: "Filter by priority" }).click();
+  await (await issueFilter(page, "Filter by priority")).click();
   await page.getByRole("option", { name: "Any priority", exact: true }).click();
-  await page.getByRole("combobox", { name: "Filter by priority" }).click();
+  await (await issueFilter(page, "Filter by priority")).click();
   await page.getByRole("option", { name: "P2", exact: true }).click();
   await expect(row(page, 2)).toBeHidden();
 });

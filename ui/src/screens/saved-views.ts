@@ -6,7 +6,27 @@ import { ALL_ISSUES, scopeIssues, type Scope } from "./scope.ts";
 import type { PardProject } from "./project-sources.ts";
 import type { Store } from "../store/store.ts";
 
-export type ViewLayout = "List" | "Board";
+export type ViewLayout = "List" | "Board" | "Timeline" | "Split";
+
+/** The ways to look at issues (`ViewSwitcher`), as a view keeps them. */
+export type LayoutView = "list" | "board" | "timeline" | "split";
+
+const LAYOUTS: Readonly<Record<LayoutView, ViewLayout>> = {
+  list: "List",
+  board: "Board",
+  timeline: "Timeline",
+  split: "Split",
+};
+
+/** The layout a view keeps for the way issues are looked at now. */
+export function layoutOf(view: LayoutView): ViewLayout {
+  return LAYOUTS[view];
+}
+
+/** The way a view opens its issues. */
+export function viewOfLayout(layout: ViewLayout): LayoutView {
+  return layout === "Board" ? "board" : layout === "Timeline" ? "timeline" : layout === "Split" ? "split" : "list";
+}
 
 export interface ViewFilters {
   text: string;
@@ -20,6 +40,8 @@ export interface ViewFilters {
 export interface SavedView {
   id: string;
   name: string;
+  /** A Keyline icon name (`layers` when the view has none of its own). */
+  icon: string;
   project_id: string | null;
   pinned: boolean;
   layout: ViewLayout;
@@ -82,9 +104,8 @@ export function hasActiveFilters(filters: Filters): boolean {
 }
 
 /** Whether the current list filters or layout differ from an open saved view. */
-export function viewDiffers(view: SavedView, filters: Filters, board: boolean): boolean {
-  const layout: ViewLayout = board ? "Board" : "List";
-  if (view.layout !== layout) return true;
+export function viewDiffers(view: SavedView, filters: Filters, current: LayoutView): boolean {
+  if (view.layout !== layoutOf(current)) return true;
   const f = viewFiltersFromList(filters);
   return (
     f.text !== view.filters.text.trim() ||
@@ -123,7 +144,7 @@ export function viewMatchCount(
 /** Short human-readable summary parts of a saved view's filters and layout. */
 export function summarizeView(view: Pick<SavedView, "layout" | "filters">): string[] {
   const parts: string[] = [];
-  if (view.layout === "Board") parts.push("Board");
+  if (view.layout !== "List") parts.push(view.layout);
   if (view.filters.status !== null) parts.push(`Status: ${view.filters.status}`);
   if (view.filters.priority !== null) {
     parts.push(view.filters.priority === NO_PRIORITY ? "No priority" : `Priority: ${view.filters.priority}`);

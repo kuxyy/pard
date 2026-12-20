@@ -15,9 +15,10 @@ use std::sync::Arc;
 use engine::actions::{RerunMode, RunConclusion, RunStatus, Workflow, WorkflowRun, WorkflowState};
 use engine::clock::{Clock, FakeClock, Timestamp};
 use engine::github::{FakeGithub, Usage};
+use engine::icon_name::IconName;
 use engine::inbox::RemoteNotification;
 use engine::model::{IssueState, RemoteIssue, RepoRef};
-use engine::pard_projects::{PardProjectDraft, ProjectIcon, ProjectSource};
+use engine::pard_projects::{PardProjectDraft, ProjectSource};
 use engine::prs::{
     ActionsJobRef, CheckContext, CheckKind, CheckRetryCapability, CheckRollupState, CheckStepInfo,
     FailedStep, MergeEligibility, MergeMethod, PrAuthor, PrGroup, PrState, RemotePullRequest,
@@ -327,7 +328,7 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
         .save_pard_project(PardProjectDraft {
             id: None,
             name: "Backend 0".into(),
-            icon: ProjectIcon::Cube,
+            icon: IconName::project("box"),
             sources: vec![ProjectSource {
                 repo: repo(0),
                 label: None,
@@ -406,7 +407,7 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
                 .save_pard_project(PardProjectDraft {
                     id: Some(project_id.clone()),
                     name: format!("Backend {project_edits}"),
-                    icon: ProjectIcon::Cube,
+                    icon: IconName::project("box"),
                     sources: vec![ProjectSource {
                         repo: repo(0),
                         label: None,

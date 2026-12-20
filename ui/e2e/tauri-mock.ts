@@ -286,7 +286,7 @@ export function pardProjectView(
   id: string,
   name: string,
   sources: (string | [string, string])[],
-  icon = "Cube",
+  icon = "box",
 ) {
   return {
     id,
@@ -302,7 +302,8 @@ export function savedViewView(
   opts: {
     project_id?: string | null;
     pinned?: boolean;
-    layout?: "List" | "Board";
+    icon?: string;
+    layout?: "List" | "Board" | "Timeline" | "Split";
     filters?: Partial<{
       text: string;
       status: string | null;
@@ -316,6 +317,7 @@ export function savedViewView(
   return {
     id,
     name,
+    icon: opts.icon ?? "layers",
     project_id: opts.project_id ?? null,
     pinned: opts.pinned ?? false,
     layout: opts.layout ?? "List",

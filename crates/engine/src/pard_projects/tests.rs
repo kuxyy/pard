@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use super::{PardProject, PardProjectDraft, PardProjectError, ProjectIcon, ProjectSource, Saved};
+use super::{PardProject, PardProjectDraft, PardProjectError, ProjectSource, Saved};
 use crate::clock::{FakeClock, Timestamp};
 use crate::github::FakeGithub;
+use crate::icon_name::IconName;
 use crate::ids::SequentialIds;
 use crate::model::RepoRef;
 use crate::{Changed, Config, Deps, Engine, Entity, Sources};
@@ -72,7 +73,7 @@ fn draft(name: &str, sources: Vec<ProjectSource>) -> PardProjectDraft {
     PardProjectDraft {
         id: None,
         name: name.to_string(),
-        icon: ProjectIcon::Cube,
+        icon: IconName::project("box"),
         sources,
     }
 }
@@ -300,7 +301,7 @@ async fn a_saved_source_stays_valid_after_its_repository_is_unchosen() {
         "Back",
         vec![whole("acme/api"), labeled("acme/web", "bug")],
     );
-    kept.icon = ProjectIcon::Rocket;
+    kept.icon = IconName::project("rocket");
     w.engine.save_pard_project(kept).unwrap();
     w.engine
         .save_pard_project(edit(
@@ -416,7 +417,7 @@ async fn saving_without_an_id_creates_and_with_one_replaces() {
     let created = w
         .engine
         .save_pard_project(PardProjectDraft {
-            icon: ProjectIcon::Bug,
+            icon: IconName::project("bug"),
             ..draft("Backend", vec![whole("acme/api")])
         })
         .unwrap();
@@ -434,7 +435,7 @@ async fn saving_without_an_id_creates_and_with_one_replaces() {
         .save_pard_project(PardProjectDraft {
             id: Some(created.id.clone()),
             name: "API".into(),
-            icon: ProjectIcon::Star,
+            icon: IconName::project("star"),
             sources: vec![labeled("acme/web", "ui"), whole("acme/api")],
         })
         .unwrap();
@@ -445,7 +446,7 @@ async fn saving_without_an_id_creates_and_with_one_replaces() {
         [PardProject {
             id: "pp_1".into(),
             name: "API".into(),
-            icon: ProjectIcon::Star,
+            icon: IconName::project("star"),
             sources: vec![labeled("acme/web", "ui"), whole("acme/api")],
         }]
     );
@@ -537,11 +538,11 @@ async fn an_edit_moves_the_project_date_and_not_the_order_date() {
     for edited in [
         edit(&id, "API", vec![whole("acme/api")]),
         PardProjectDraft {
-            icon: ProjectIcon::Heart,
+            icon: IconName::project("heart"),
             ..edit(&id, "API", vec![whole("acme/api")])
         },
         PardProjectDraft {
-            icon: ProjectIcon::Heart,
+            icon: IconName::project("heart"),
             ..edit(&id, "API", vec![whole("acme/api"), whole("acme/web")])
         },
     ] {
@@ -796,7 +797,7 @@ async fn projects_survive_a_restart_and_a_deleted_cache() {
     let b = w
         .engine
         .save_pard_project(PardProjectDraft {
-            icon: ProjectIcon::Flask,
+            icon: IconName::project("flask-conical"),
             ..draft("B", vec![labeled("acme/web", "ui"), whole("acme/docs")])
         })
         .unwrap()
@@ -823,18 +824,18 @@ async fn projects_survive_a_restart_and_a_deleted_cache() {
 }
 
 #[tokio::test]
-async fn an_unknown_icon_in_the_file_reads_as_the_cube() {
+async fn a_stored_icon_that_is_not_a_name_reads_as_the_cube() {
     let w = world().await;
     let id = create(&w.engine, "Backend");
     w.engine
         .storage
         .state
         .call(|c| {
-            c.execute("UPDATE pard_project SET icon = 'dragon'", [])
+            c.execute("UPDATE pard_project SET icon = 'Not an icon!'", [])
                 .map(|_| ())
         })
         .unwrap();
-    assert_eq!(projects(&w.engine)[0].icon, ProjectIcon::Cube);
+    assert_eq!(projects(&w.engine)[0].icon, IconName::project("box"));
 
     // Saving what is shown changes nothing; choosing another icon does.
     let same = w
@@ -843,18 +844,32 @@ async fn an_unknown_icon_in_the_file_reads_as_the_cube() {
         .unwrap();
     assert!(same.changed.is_empty());
     let mut rocket = edit(&id, "Backend", vec![whole("acme/api")]);
-    rocket.icon = ProjectIcon::Rocket;
+    rocket.icon = IconName::project("rocket");
     w.engine.save_pard_project(rocket).unwrap();
-    assert_eq!(projects(&w.engine)[0].icon, ProjectIcon::Rocket);
+    assert_eq!(projects(&w.engine)[0].icon, IconName::project("rocket"));
 }
 
-#[test]
-fn every_icon_name_round_trips() {
-    for icon in ProjectIcon::ALL {
-        assert_eq!(ProjectIcon::from_name(icon.name()), icon);
-    }
-    assert_eq!(ProjectIcon::ALL.len(), 12);
-    assert_eq!(ProjectIcon::default(), ProjectIcon::Cube);
+#[tokio::test]
+async fn an_icon_of_the_first_twelve_reads_as_its_keyline_drawing_and_any_keyline_name_is_kept() {
+    let w = world().await;
+    let id = create(&w.engine, "Backend");
+    w.engine
+        .storage
+        .state
+        .call(|c| {
+            c.execute("UPDATE pard_project SET icon = 'Flask'", [])
+                .map(|_| ())
+        })
+        .unwrap();
+    assert_eq!(
+        projects(&w.engine)[0].icon,
+        IconName::project("flask-conical")
+    );
+
+    let mut branch = edit(&id, "Backend", vec![whole("acme/api")]);
+    branch.icon = IconName::project("git-branch");
+    w.engine.save_pard_project(branch).unwrap();
+    assert_eq!(projects(&w.engine)[0].icon.as_str(), "git-branch");
 }
 
 #[tokio::test]
@@ -888,7 +903,7 @@ async fn a_failed_write_leaves_the_stored_state_as_it_was() {
     );
     w.clock.advance(1_000);
     let err = refused(w.engine.save_pard_project(PardProjectDraft {
-        icon: ProjectIcon::Star,
+        icon: IconName::project("star"),
         ..edit(&a, "b", vec![whole("acme/web")])
     }));
     assert!(matches!(err, PardProjectError::NameTaken(_)));

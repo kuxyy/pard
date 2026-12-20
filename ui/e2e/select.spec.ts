@@ -6,11 +6,12 @@ import { THEMES, rgb } from "./themes.ts";
 
 const ayu = THEMES[0] as (typeof THEMES)[number];
 
-// <Select> (docs/design.md › Select): the themed drop-down, on the issue list's filters.
+// <Select> (docs/design.md › Select): the themed drop-down, on the issue list's filters (inside the
+// filter menu, opened by `start`).
 
 const LABELS = Array.from({ length: 12 }, (_, i) => `area-${String(i + 1).padStart(2, "0")}`);
 
-async function start(page: Page, answers: Record<string, unknown> = {}) {
+async function start(page: Page, answers: Record<string, unknown> = {}, filters = true) {
   const labelled = { ...issueView(1, "Labelled"), labels: LABELS.map((name) => ({ name, color: "888888" })) };
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
@@ -21,6 +22,9 @@ async function start(page: Page, answers: Record<string, unknown> = {}) {
   });
   await page.goto("/");
   await expect(page.locator(".issue-row.active")).toBeVisible();
+  if (!filters) return;
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
+  await expect(labelFilter(page)).toBeVisible();
 }
 
 const labelFilter = (page: Page) => page.getByRole("combobox", { name: "Filter by label" });
@@ -107,9 +111,9 @@ test("the focused trigger keeps the list's and the G shortcuts from acting", asy
   await page.keyboard.type("gb");
   await expect(page.getByRole("listbox", { name: "Issues" })).toBeVisible();
   await expect(page.locator(".issue-row.active")).toHaveAttribute("data-key", current ?? "");
-  // Esc on the closed trigger gives the keys back to the list.
+  // Esc on the closed trigger closes the filter menu and gives the focus back to its button.
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Filter", exact: true })).toBeFocused();
 });
 
 test("without room below, the list opens above the trigger and inside the window", async ({ page }) => {
@@ -165,7 +169,7 @@ test("in a dialog, Esc closes only the list, and a font menu lists its groups", 
 });
 
 test("in the new-issue form, the keys an open list takes never reach the form", async ({ page }) => {
-  await start(page);
+  await start(page, {}, false);
   await page.keyboard.press("c");
   const form = page.getByRole("dialog", { name: "New issue" });
   await form.getByRole("textbox", { name: "Title" }).fill("Typed");

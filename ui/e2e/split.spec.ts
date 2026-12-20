@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { AVATAR, calls, EMPTY_SNAPSHOT, mockIpc, PARD_PLANNING, plannedView } from "./tauri-mock.ts";
 import { THEMES } from "./themes.ts";
+import { chooseView, viewButton } from "./select.ts";
 
 // The Split view (docs/design.md › Split): the list on the left and the issue under the keys on
 // the right, as on the Pull requests page. Too narrow for both, one pane shows at a time.
@@ -35,30 +36,34 @@ async function start(page: Page, size = { width: 1500, height: 900 }, snapshot: 
   await expect(page.locator(".issue-row.active")).toBeVisible();
 }
 
-const splitButton = (page: Page) => page.getByRole("button", { name: "Split", exact: true });
 const list = (page: Page) => page.getByRole("listbox", { name: "Issues" });
 const active = (page: Page) => list(page).locator(".issue-row.active");
 const detail = (page: Page) => page.locator(".issue-detail");
 
 async function openSplit(page: Page, size?: { width: number; height: number }) {
   await start(page, size);
-  await splitButton(page).click();
+  await chooseView(page, "Split");
 }
 
-test("the switch has Split with a tooltip naming its key, and G D goes there from the list", async ({ page }) => {
+test("the view menu has Split, its button's tooltip names its key, and G D goes there from the list", async ({ page }) => {
   await start(page);
-  await splitButton(page).hover();
+  await viewButton(page).hover();
   const tip = page.getByRole("tooltip");
-  await expect(tip).toContainText("The list beside the issue open");
+  await expect(tip).toContainText("Split");
   await expect(tip).toContainText("D");
   await page.mouse.move(0, 0);
+  await viewButton(page).click();
+  await expect(page.getByRole("menuitemradio", { name: "Split" })).toHaveAccessibleDescription("The list beside the issue open");
+  await page.keyboard.press("Escape");
+  await expect(viewButton(page)).toBeFocused();
+  await page.getByRole("listbox", { name: "Issues" }).focus();
   await page.keyboard.press("g");
   await page.keyboard.press("d");
-  await expect(splitButton(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(viewButton(page)).toHaveAccessibleName("View: Split");
   await expect(detail(page)).toBeVisible();
   await page.keyboard.press("g");
   await page.keyboard.press("l");
-  await expect(splitButton(page)).toHaveAttribute("aria-pressed", "false");
+  await expect(viewButton(page)).toHaveAccessibleName("View: List");
   await expect(detail(page)).toHaveCount(0);
 });
 
@@ -66,13 +71,19 @@ test("wide: the list is on the left and the focused issue on the right, side by 
   await openSplit(page);
   await expect(detail(page)).toHaveAttribute("aria-label", "Issue kuxyy/pard#1");
   await expect(detail(page)).toContainText("Fix the sync loop");
-  const listBox = await page.locator(".issue-list").boundingBox();
+  const listBox = await page.locator(".issue-list .issue-view").boundingBox();
   const detailBox = await detail(page).boundingBox();
   expect(listBox && detailBox && listBox.x + listBox.width <= detailBox.x).toBe(true);
   // Both are in view at once and the list is not covered.
   await expect(page.locator(".issue-list")).toBeVisible();
   await expect(page.locator(".issue-list")).not.toHaveClass(/covered/);
-  expect(listBox?.width).toBeLessThan(500);
+  // The list's column grows with the window, up to 480 px (a third of this workspace).
+  expect(listBox?.width).toBeGreaterThan(360);
+  expect(listBox?.width).toBeLessThanOrEqual(480);
+  // The filter bar runs over both panes, to the detail's right edge.
+  const bar = await page.locator(".issue-list .filters").boundingBox();
+  expect(bar && detailBox && Math.abs(bar.x + bar.width - (detailBox.x + detailBox.width))).toBeLessThan(2);
+  expect(bar && detailBox && bar.y + bar.height <= detailBox.y).toBe(true);
 });
 
 test("J and K move the list and the detail follows, with the keys staying in the list", async ({ page }) => {
@@ -129,7 +140,7 @@ test("the detail beside the list opens from memory: no request to GitHub, no rea
 
 test("narrow: Split is the list alone, Enter opens the issue alone and Esc brings the list back", async ({ page }) => {
   await openSplit(page, { width: 950, height: 1042 });
-  await expect(splitButton(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(viewButton(page)).toHaveAccessibleName("View: Split");
   await expect(detail(page)).toHaveCount(0);
   await expect(page.locator(".issue-list")).toBeVisible();
   await page.keyboard.press("j");
@@ -155,7 +166,7 @@ for (const [name, size] of [["wide", { width: 1500, height: 900 }], ["950", { wi
     test.skip(process.env.E2E_SCREENSHOTS !== "1", "review pictures: set E2E_SCREENSHOTS=1");
     const dark = THEMES.find((t) => t.kind === "dark");
     await start(page, size, SNAPSHOT, dark?.name);
-    await splitButton(page).click();
+    await chooseView(page, "Split");
     await page.keyboard.press("j");
     if (size.width > 1000) await expect(page.locator(".issue-detail")).toHaveAttribute("aria-label", "Issue kuxyy/pard#2");
     else await expect(active(page)).toHaveAttribute("data-key", "kuxyy/pard#2");

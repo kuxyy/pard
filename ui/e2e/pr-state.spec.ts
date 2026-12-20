@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { answer, calls, emit, issueView, plannedView, GITHUB_STATUSES, tokenRgb } from "./tauri-mock.ts";
 import { prView, signedIn, STATES, stateSnapshot } from "./pr-state-mock.ts";
 import { THEMES } from "./themes.ts";
+import { chooseView } from "./select.ts";
 
 // One state for an open pull request, shown on its issue (ADR-0012): what the pull request waits
 // for, in one chip on the board card, the issue row and the issue's detail, whatever the status.
@@ -28,7 +29,7 @@ async function openList(page: Page, snapshot: Record<string, unknown>, extra: Re
 
 async function openBoard(page: Page, snapshot: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   await openList(page, snapshot, extra);
-  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await chooseView(page, "Board");
   await expect(board(page)).toBeVisible();
 }
 
@@ -72,7 +73,7 @@ test("an issue with no pull request has no chip, whatever its status", async ({ 
   });
   for (const p of plain) await expect(row(page, keyOf(p.issue.number))).toBeVisible();
   await expect(page.locator(".issue-row .pr-state-chip")).toHaveCount(STATES.length);
-  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await chooseView(page, "Board");
   await expect(card(page, keyOf(50))).toBeVisible();
   await expect(page.locator(".board-card .pr-state-chip")).toHaveCount(STATES.length);
 });
@@ -102,7 +103,7 @@ test("the chip replaces the number badge while a pull request is open", async ({
 test("the row and the card say the state in their accessible description", async ({ page }) => {
   await openBoard(page, stateSnapshot());
   await expect(card(page, keyOf(2))).toHaveAttribute("aria-description", /Pull request state: Checks failed/);
-  await page.getByRole("button", { name: "List", exact: true }).click();
+  await chooseView(page, "List");
   await expect(row(page, keyOf(2))).toHaveAttribute("aria-description", /Pull request state: Checks failed/);
   await expect(row(page, keyOf(2))).toHaveAttribute("aria-description", /Todo|Backlog|In progress|Done/);
 });
@@ -110,7 +111,7 @@ test("the row and the card say the state in their accessible description", async
 test("the chip is not a tab stop in the list or the board", async ({ page }) => {
   await openList(page, stateSnapshot());
   await expect(page.locator(".issue-row .pr-state-chip").first()).toHaveAttribute("tabindex", "-1");
-  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await chooseView(page, "Board");
   await expect(page.locator(".board-card .pr-state-chip").first()).toHaveAttribute("tabindex", "-1");
 });
 

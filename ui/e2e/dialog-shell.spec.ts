@@ -96,8 +96,8 @@ test("Esc closes an open icon grid first and the editor only the next time", asy
   await start(page);
   await page.getByRole("button", { name: "New project" }).first().click();
   const editor = page.getByRole("dialog", { name: /project$/ });
-  await editor.getByRole("button", { name: /^Icon:/ }).click();
-  const grid = editor.getByRole("radio", { name: "Cube" });
+  await editor.getByRole("button", { name: /^Project icon:/ }).click();
+  const grid = editor.getByRole("combobox", { name: "Find an icon" });
   await expect(grid).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(grid).toHaveCount(0);

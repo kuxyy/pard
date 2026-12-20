@@ -3,9 +3,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::clock::{FakeClock, Timestamp};
 use crate::github::FakeGithub;
+use crate::icon_name::IconName;
 use crate::ids::IdGenerator;
 use crate::model::RepoRef;
-use crate::pard_projects::{PardProjectDraft, ProjectIcon, ProjectSource};
+use crate::pard_projects::{PardProjectDraft, ProjectSource};
 use crate::saved_views::{SavedViewDraft, SavedViewError, ViewFilters, ViewLayout};
 use crate::{Config, Deps, Engine, Entity, SidebarPreferences, Sources};
 
@@ -56,7 +57,7 @@ impl World {
             .save_pard_project(PardProjectDraft {
                 id: None,
                 name: name.into(),
-                icon: ProjectIcon::Cube,
+                icon: IconName::project("box"),
                 sources: vec![ProjectSource {
                     repo: RepoRef::new("kuxyy", "pard"),
                     label: None,
@@ -77,6 +78,7 @@ async fn saves_lists_pins_updates_and_deletes_views() {
         .save_saved_view(SavedViewDraft {
             id: None,
             name: "  Urgent bugs  ".into(),
+            icon: IconName::view("layers"),
             project_id: Some(project_id.clone()),
             pinned: true,
             layout: ViewLayout::Board,
@@ -135,6 +137,7 @@ async fn validates_names_and_project_existence() {
     let empty = w.engine.save_saved_view(SavedViewDraft {
         id: None,
         name: "   ".into(),
+        icon: IconName::view("layers"),
         project_id: None,
         pinned: false,
         layout: ViewLayout::List,
@@ -145,6 +148,7 @@ async fn validates_names_and_project_existence() {
     let long = w.engine.save_saved_view(SavedViewDraft {
         id: None,
         name: "a".repeat(81),
+        icon: IconName::view("layers"),
         project_id: None,
         pinned: false,
         layout: ViewLayout::List,
@@ -155,6 +159,7 @@ async fn validates_names_and_project_existence() {
     let missing_project = w.engine.save_saved_view(SavedViewDraft {
         id: None,
         name: "Orphan".into(),
+        icon: IconName::view("layers"),
         project_id: Some("pp_missing".into()),
         pinned: false,
         layout: ViewLayout::List,
@@ -170,6 +175,7 @@ async fn validates_names_and_project_existence() {
         .save_saved_view(SavedViewDraft {
             id: None,
             name: "Bugs".into(),
+            icon: IconName::view("layers"),
             project_id: Some(project_a.clone()),
             pinned: true,
             layout: ViewLayout::List,
@@ -180,6 +186,7 @@ async fn validates_names_and_project_existence() {
     let duplicate = w.engine.save_saved_view(SavedViewDraft {
         id: None,
         name: "bugs".into(),
+        icon: IconName::view("layers"),
         project_id: Some(project_a),
         pinned: false,
         layout: ViewLayout::List,
@@ -191,6 +198,7 @@ async fn validates_names_and_project_existence() {
         .save_saved_view(SavedViewDraft {
             id: None,
             name: "Bugs".into(),
+            icon: IconName::view("layers"),
             project_id: Some(project_b),
             pinned: true,
             layout: ViewLayout::List,
@@ -208,6 +216,7 @@ async fn deleting_a_project_detaches_its_views_and_unpins_them() {
         .save_saved_view(SavedViewDraft {
             id: None,
             name: "Open bugs".into(),
+            icon: IconName::view("layers"),
             project_id: Some(project_id.clone()),
             pinned: true,
             layout: ViewLayout::List,
@@ -273,4 +282,52 @@ fn sidebar_preferences_default_persist_and_normalize() {
     assert!(reloaded.more_expanded);
     assert_eq!(reloaded.hidden_modules, ["prs", "releases"]);
     assert_eq!(reloaded.collapsed_projects, ["pp_1"]);
+}
+
+#[tokio::test]
+async fn a_view_keeps_its_icon_and_any_of_the_four_layouts() {
+    let w = World::new().await;
+    let draft = |id: Option<String>, icon: &str, layout: ViewLayout| SavedViewDraft {
+        id,
+        name: "Roadmap".into(),
+        icon: IconName::view(icon),
+        project_id: None,
+        pinned: false,
+        layout,
+        filters: ViewFilters::default(),
+    };
+    let saved = w
+        .engine
+        .save_saved_view(draft(None, "calendar", ViewLayout::Timeline))
+        .unwrap();
+    let view = &w.engine.snapshot().unwrap().saved_views[0];
+    assert_eq!(view.icon.as_str(), "calendar");
+    assert_eq!(view.layout, ViewLayout::Timeline);
+
+    // Only the icon changing is a change; saving it again is not.
+    let id = Some(saved.id.clone());
+    let changed = w
+        .engine
+        .save_saved_view(draft(id.clone(), "rocket", ViewLayout::Timeline))
+        .unwrap();
+    assert_eq!(changed.changed.saved_views, std::slice::from_ref(&saved.id));
+    let same = w
+        .engine
+        .save_saved_view(draft(id.clone(), "rocket", ViewLayout::Timeline))
+        .unwrap();
+    assert!(same.changed.is_empty());
+
+    for layout in [
+        ViewLayout::List,
+        ViewLayout::Board,
+        ViewLayout::Timeline,
+        ViewLayout::Split,
+    ] {
+        w.engine
+            .save_saved_view(draft(id.clone(), "rocket", layout))
+            .unwrap();
+        let view = &w.engine.snapshot().unwrap().saved_views[0];
+        assert_eq!(view.layout, layout);
+        assert_eq!(view.icon.as_str(), "rocket");
+    }
 }

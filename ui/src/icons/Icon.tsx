@@ -39,6 +39,12 @@ export function Icon({ drawing, size = 14, className, children }: BaseProps) {
       {drawing.fills?.map((d) => (
         <path key={d} d={d} fill="currentColor" stroke="none" />
       ))}
+      {drawing.evenOdd?.map((d) => (
+        <path key={d} d={d} fill="currentColor" stroke="none" fillRule="evenodd" clipRule="evenodd" />
+      ))}
+      {drawing.thin?.map((d) => (
+        <path key={d} d={d} strokeWidth={1.5} />
+      ))}
       {children}
     </svg>
   );

@@ -572,6 +572,24 @@ const STATE_MIGRATIONS: &[&str] = &[
         position INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
     ) STRICT;",
+    // A saved view wears an icon of its own and opens in any of the four ways to look at issues
+    // (2026-12-19). The layout check changes, so the table is rebuilt; every row keeps its order.
+    "CREATE TABLE saved_view_next (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        icon TEXT NOT NULL DEFAULT 'layers',
+        project_id TEXT,
+        pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+        layout TEXT NOT NULL DEFAULT 'list'
+            CHECK (layout IN ('list', 'board', 'timeline', 'split')),
+        filters TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    ) STRICT;
+     INSERT INTO saved_view_next (id, name, project_id, pinned, layout, filters, position, updated_at)
+        SELECT id, name, project_id, pinned, layout, filters, position, updated_at FROM saved_view;
+     DROP TABLE saved_view;
+     ALTER TABLE saved_view_next RENAME TO saved_view;",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").
@@ -1524,6 +1542,48 @@ mod tests {
             Some("#10141C")
         );
         assert_eq!(themes[0].generator, None);
+    }
+
+    /// A view saved before views had icons and four layouts keeps its row, its order and its
+    /// filters, and wears the Views drawing.
+    #[test]
+    fn a_view_saved_before_icons_migrates_with_its_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = STATE_MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("CREATE TABLE saved_view_next"))
+            .unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.db")).unwrap();
+            configure(&conn, Durability::Full).unwrap();
+            for sql in STATE_MIGRATIONS.iter().take(before) {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as i64)
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO saved_view (id, name, project_id, pinned, layout, filters, position, updated_at)
+                 VALUES ('sv_1', 'Bugs', NULL, 1, 'board', '{\"text\":\"crash\"}', 3, 7);",
+            )
+            .unwrap();
+        }
+
+        let storage = Storage::open(dir.path()).unwrap();
+        let views = crate::saved_views::list(&storage.state).unwrap();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].id, "sv_1");
+        assert_eq!(views[0].icon.as_str(), "layers");
+        assert!(views[0].pinned);
+        assert_eq!(views[0].layout, crate::saved_views::ViewLayout::Board);
+        assert_eq!(views[0].filters.text, "crash");
+        let timeline = storage.state.call(|c| {
+            c.execute(
+                "UPDATE saved_view SET layout = 'timeline' WHERE id = 'sv_1'",
+                [],
+            )
+            .map(|_| ())
+        });
+        assert!(timeline.is_ok());
     }
 
     #[test]
