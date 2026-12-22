@@ -3,6 +3,7 @@
 // 1.2.30, MIT): about a megabyte, so it loads on its own once the app starts (`icon-catalogue.ts`)
 // and this file only holds what works on it.
 
+import { ICON_GROUPS } from "./icon-groups.ts";
 import type { Drawing } from "./keyline.ts";
 
 /** One icon as the catalogue file keeps it: stroked, filled, filled even-odd, thin strokes. */
@@ -32,18 +33,15 @@ export const LEGACY_ICONS: Readonly<Record<string, string>> = {
 };
 
 /**
- * The icons the picker shows first, before the whole catalogue in name order: the twelve of the
- * first projects, then the ones a project or a view is most often about.
+ * The icons the picker suggests first, five rows of eight: the ones a developer most likely picks
+ * for a project or a view, no two alike. Each is also in its group (`icon-groups.ts`).
  */
 export const FEATURED_ICONS: readonly string[] = [
-  "box", "rocket", "zap", "bug", "book-open", "globe", "terminal", "palette",
-  "wrench", "flask-conical", "star", "heart", "layers", "list", "calendar", "flag",
-  "target", "inbox", "circle-dot", "git-branch", "git-pull-request", "code", "shield", "lock",
-  "users", "user", "cloud", "database", "server", "cpu", "smartphone", "monitor",
-  "puzzle", "compass", "map", "bookmark", "tag", "trophy", "sparkles", "flame",
-  "leaf", "sun", "moon", "coffee", "camera", "gamepad", "bell", "megaphone",
-  "briefcase", "package", "truck", "shopping-cart", "wallet", "chart-bar", "chart-line", "activity",
-  "lightbulb", "brain", "atom", "anchor", "feather", "grid-2x2", "folder", "file-text",
+  "box", "rocket", "zap", "bug", "code", "terminal", "git-pull-request", "git-branch",
+  "layers", "list", "calendar", "flag", "target", "inbox", "star", "heart",
+  "book-open", "file-text", "folder", "message-square", "bell", "users", "user", "shield",
+  "lock", "cloud", "database", "server", "cpu", "smartphone", "globe", "puzzle",
+  "wrench", "settings", "flask-conical", "palette", "chart-column", "lightbulb", "sparkles", "bookmark",
 ];
 
 /** The drawing of one catalogue entry. */
@@ -57,11 +55,13 @@ export function iconName(name: string): string {
   return LEGACY_ICONS[name] ?? name;
 }
 
-/** Every name, the featured ones first, then the rest in name order. */
+/** Every name once: the suggested ones, then group by group, then any no group knows, by name. */
 export function orderedNames(catalogue: Catalogue): string[] {
-  const featured = FEATURED_ICONS.filter((name) => name in catalogue);
-  const shown = new Set(featured);
-  return [...featured, ...Object.keys(catalogue).filter((name) => !shown.has(name)).sort()];
+  const names = new Set(
+    [...FEATURED_ICONS, ...ICON_GROUPS.flatMap((group) => group.icons)].filter((name) => name in catalogue),
+  );
+  for (const name of Object.keys(catalogue).sort()) names.add(name);
+  return [...names];
 }
 
 /**
