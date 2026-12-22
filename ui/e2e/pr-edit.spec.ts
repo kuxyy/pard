@@ -122,6 +122,7 @@ test("E edits the title in place, and only the title is sent", async ({ page }) 
   await page.keyboard.press("e");
   const title = detail(page).getByRole("textbox", { name: "Title" });
   await expect(title).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("Better title");
   await page.keyboard.press(`${mod}+Enter`);
   expect((await calls(page, "edit_pr")).map((c) => c.args)).toEqual([{ prId: "PR_6", title: "Better title", body: null }]);

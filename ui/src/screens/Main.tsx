@@ -25,6 +25,7 @@ import { priorityHints } from "./planning.ts";
 import { bulkStatePlan, cannotWrite, deletableIssues, deleteQuestion, textChange, withBulkState, withoutIssues, withText } from "./issue-edit.ts";
 import { ConfirmDeleteIssues } from "./ConfirmDeleteIssues.tsx";
 import { ConfirmDiscard, NewIssue } from "./NewIssue.tsx";
+import { leaveGuards } from "./leave-guard.ts";
 import {
   isRefusedNew,
   newIssueRepos,
@@ -248,14 +249,39 @@ export function Main({
         say(why);
         return;
       }
-      if (openIssue !== key) onOpenIssue(key);
-      setEditAt(cursor);
-      setTextEditing(key);
+      const edit = () => {
+        if (openIssue !== key) onOpenIssue(key);
+        setEditAt(cursor);
+        setTextEditing(key);
+      };
+      // Editing another issue leaves this one.
+      if (openIssue !== null && openIssue !== key) leaveGuards.leave(edit);
+      else edit();
     },
     [current, openIssue, onOpenIssue, say],
   );
+  // The title and description from before the last save, for `Ctrl+Z` while that issue stays open.
+  const [beforeSave, setBeforeSave] = useState<{ key: string; title: string; body: string } | null>(null);
+  if (beforeSave !== null && beforeSave.key !== openIssue) setBeforeSave(null);
   const saveText = (title: string, body: string) => {
     setTextEditing(null);
+    const issue = detail?.issue;
+    if (issue === undefined || openIssue === null) return;
+    if (textChange(issue, title, body) === null) return;
+    setBeforeSave({ key: openIssue, title: issue.title, body: issue.body });
+    writeText(title, body);
+  };
+  const undoSave = () => {
+    if (beforeSave === null || detail === null) return;
+    const why = cannotWrite(detail.issue);
+    if (why !== null) {
+      say(why);
+      return;
+    }
+    setBeforeSave(null);
+    writeText(beforeSave.title, beforeSave.body);
+  };
+  const writeText = (title: string, body: string) => {
     const issue = detail?.issue;
     if (issue === undefined) return;
     const change = textChange(issue, title, body);
@@ -419,7 +445,8 @@ export function Main({
     const ids = deletableIssues(current, keys).map((i) => i.node_id);
     if (ids.length === 0) return;
     const engineHasIt = editStore((s) => withoutIssues(s, ids));
-    if (openIssue !== null && keys.includes(openIssue)) onCloseIssue();
+    // The open issue leaving the store takes the page back to the list, without asking.
+    if (openIssue !== null && keys.includes(openIssue)) setTextEditing(null);
     setCreated(next);
     void Promise.allSettled(ids.map((id) => commands.deleteIssue(id))).then((results) => {
       engineHasIt();
@@ -437,7 +464,6 @@ export function Main({
     if (issue === undefined) return;
     const id = issue.node_id;
     const engineHasIt = editStore((s) => withoutNewIssue(s, id));
-    if (openIssue === key) onCloseIssue();
     setCreated(next);
     commands.discardIssue(id).then(
       () => engineHasIt(),
@@ -456,7 +482,7 @@ export function Main({
     if (from !== null && replaced !== undefined) discard(issueKey(replaced), from.next);
   };
 
-  const dialogOpen = creating !== null || discarding !== null || deleting !== null || releaseDialog || editingText || membership !== null || planning.plan?.kind === "menu";
+  const dialogOpen = creating !== null || discarding !== null || deleting !== null || releaseDialog || membership !== null || planning.plan?.kind === "menu";
   const busy = dialogOpen || dialogsAbove;
   // The sidebar waits for a dialog or a menu of this screen. Appearance is not one: its modal
   // covers the sidebar by itself.
@@ -600,6 +626,7 @@ export function Main({
             editAt={editAt}
             onSaveText={saveText}
             onCancelEdit={() => setTextEditing(null)}
+            onUndoEdit={beforeSave !== null && beforeSave.key === paneKey && !editingText ? undoSave : undefined}
             onToggleState={() => toggleState([paneKey], null)}
             pullRequests={pullRequestsOfIssue(store.store, pane.issue.node_id)}
             onOpenPr={onOpenPr}
