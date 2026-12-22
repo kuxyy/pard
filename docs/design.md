@@ -82,7 +82,7 @@ Pard Dark (default), Pard Light, Pard Ember (dark) and Pard Tide (light). Their 
 - Four text levels, and a fifth for the sidebar. Primary, secondary and muted are moved until they read at 4.5:1 (muted on every surface in "Quiet text" below); `text/faint` is decoration; `text/nav` is the sidebar's resting text, derived from muted (see "Sidebar text" below).
 - The accent's lightness moves only as far as a label on it (4.5:1) and the focus ring on `bg/app` (3:1) require; `danger` likewise, at 4.5:1 as error text on `bg/app` and `bg/menu`.
 - Status, priority and check icons take one hue per family, moved until 3:1 on every background they sit on.
-- The eight `hue/*` tokens (red to pink), which color a project's or a view's icon, are a family hue each, moved in lightness only until 3:1 on every background an icon sits on (the app, the panel, menus, hover, active and both selection tones). The rule is `derive.ts`'s, for every theme.
+- The eight `hue/*` tokens (red to pink), which color a project's or a view's icon, are a family hue each, moved in lightness only until 3:1 on every background an icon sits on (the app, the panel, menus, hover, active and both selection tones). The values follow `derive.ts`. A test holds built-in and generated themes to 3:1; imported themes are not held to it, as with check icons.
 
 A test runs the generator over a grid of its whole input range and checks every theme for AA (`ui/src/themes/generate.test.ts`).
 
