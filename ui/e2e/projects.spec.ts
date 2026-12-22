@@ -102,9 +102,11 @@ test("a new project is made by keyboard alone, and what Save sends is exactly wh
   const find = editor(page).getByRole("combobox", { name: "Find an icon" });
   await expect(find).toBeFocused();
   const grid = editor(page).getByRole("listbox", { name: "Icons" });
-  await expect(grid.getByRole("option", { name: "Box", exact: true })).toHaveAttribute("aria-selected", "true");
+  // Box and Rocket are under Suggested and again in their group.
+  const suggested = grid.getByRole("group", { name: "Suggested" });
+  await expect(suggested.getByRole("option", { name: "Box", exact: true })).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("ArrowRight");
-  await expect(find).toHaveAttribute("aria-activedescendant", (await grid.getByRole("option", { name: "Rocket", exact: true }).getAttribute("id")) ?? "");
+  await expect(find).toHaveAttribute("aria-activedescendant", (await suggested.getByRole("option", { name: "Rocket", exact: true }).getAttribute("id")) ?? "");
   await page.keyboard.press("Enter");
   await expect(grid).toHaveCount(0);
   await expect(editor(page).getByRole("button", { name: "Project icon: Rocket" })).toBeFocused();

@@ -1,7 +1,8 @@
 /*
  * The icon picker (docs/design.md › Icons): a button that wears the icon, and a panel with a
  * search field over a grid of every Keyline icon. A row is a cell (`--size-control`) and the gap
- * (2px): `ROW` in IconPicker.tsx lays the rows out with the same numbers.
+ * (2px), a heading row 24px: `ROW` and `HEADING` in IconPicker.tsx lay the rows out with the same
+ * numbers.
  */
 .icon-picker {
   position: relative;
@@ -40,11 +41,22 @@
   position: relative;
 }
 
-.icon-picker-rows {
+.icon-picker-row {
   display: grid;
   grid-template-columns: repeat(8, var(--size-control));
   grid-auto-rows: var(--size-control);
-  gap: 2px;
+  column-gap: 2px;
+  height: calc(var(--size-control) + 2px);
+}
+
+.icon-picker-heading {
+  box-sizing: border-box;
+  height: var(--size-picker-heading);
+  padding: 6px 2px 2px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  font-weight: var(--type-meta-weight);
+  line-height: var(--type-meta-line);
 }
 
 .icon-picker-cell {

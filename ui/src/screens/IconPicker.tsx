@@ -1,7 +1,8 @@
 import "./IconPicker.css";
-import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { iconLabel, iconName, orderedNames, searchIcons } from "../icons/catalogue.ts";
 import { useCatalogue } from "../icons/icon-catalogue.ts";
+import { iconSections, pickerRows, stepIcon, type PickerRow } from "../icons/icon-sections.ts";
 import { NamedIcon } from "../icons/ProjectIcons.tsx";
 import { pressed } from "../shortcuts/registry.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -10,8 +11,10 @@ import { Tooltip } from "./Tooltip.tsx";
 export const ICON_COLUMNS = 8;
 /** A row's height in px: a cell (`--size-control`, 28) and the grid's gap (2), as the CSS lays it. */
 const ROW = 30;
-/** Rows on screen at once, and the rows drawn past each end of them while scrolling. */
-const VISIBLE_ROWS = 7;
+/** A heading row's height in px: `.icon-picker-heading` in the CSS. */
+const HEADING = 24;
+/** The height of the rows on screen (`.icon-picker-scroller`), and the rows drawn past each end. */
+const VIEW = 7 * ROW;
 const SPARE_ROWS = 2;
 
 interface Props {
@@ -26,8 +29,9 @@ interface Props {
 
 /**
  * An icon button that opens every Keyline icon (`catalogue.ts`): a search field over a grid. The
- * focus stays in the field; the arrows walk the grid, `Enter` picks, `Esc` closes. Only the rows
- * in sight are drawn, so the whole catalogue opens at once.
+ * focus stays in the field; the arrows walk the grid, `Enter` picks, `Esc` closes. With nothing
+ * typed the grid is in sections under headings; a search is one flat grid, best match first. Only
+ * the rows in sight are drawn, so the whole catalogue opens at once.
  */
 export function IconPicker({ icon, fallback, label, onPick }: Props) {
   const [open, setOpen] = useState(false);
@@ -87,7 +91,20 @@ function IconPanel({ current, label, onPick, onClose }: {
   const catalogue = useCatalogue();
   const [query, setQuery] = useState("");
   const ordered = useMemo(() => (catalogue === null ? [] : orderedNames(catalogue)), [catalogue]);
-  const shown = useMemo(() => searchIcons(ordered, query), [ordered, query]);
+  const sections = useMemo(() => (catalogue === null ? [] : iconSections(catalogue)), [catalogue]);
+  // The rows drawn, and the icons in them by flat index: a suggested icon is there twice.
+  const { rows, shown } = useMemo(() => {
+    const searching = query.trim() !== "";
+    const found = searching ? searchIcons(ordered, query) : sections.flatMap((section) => section.icons);
+    const laid = pickerRows(searching ? [{ label: "", icons: found }] : sections, ICON_COLUMNS);
+    return { rows: searching ? laid.filter((row) => row.kind === "icons") : laid, shown: found };
+  }, [ordered, sections, query]);
+  // Where each row starts, and after the last one the height of them all.
+  const tops = useMemo(() => {
+    const at = [0];
+    for (const row of rows) at.push((at[at.length - 1] ?? 0) + (row.kind === "heading" ? HEADING : ROW));
+    return at;
+  }, [rows]);
   const [at, setAt] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
   const field = useRef<HTMLInputElement>(null);
@@ -104,31 +121,24 @@ function IconPanel({ current, label, onPick, onClose }: {
 
   useLayoutEffect(() => field.current?.focus(), []);
 
-  // The active icon stays in sight as the arrows move it.
+  // The active icon stays in sight as the arrows move it, with its heading when it is just above.
   useLayoutEffect(() => {
     const box = scroller.current;
     if (box === null) return;
-    const top = Math.floor(at / ICON_COLUMNS) * ROW;
-    if (top < box.scrollTop) box.scrollTop = top;
-    else if (top + ROW > box.scrollTop + box.clientHeight) box.scrollTop = top + ROW - box.clientHeight;
-  }, [at]);
+    const line = rows.findIndex((row) => row.kind === "icons" && at >= row.start && at < row.start + row.icons.length);
+    if (line === -1) return;
+    const top = tops[line] ?? 0;
+    const bottom = tops[line + 1] ?? 0;
+    // Only a row out of sight brings its heading: a hover on a row in sight must not move the grid.
+    if (top < box.scrollTop) box.scrollTop = tops[rows[line - 1]?.kind === "heading" ? line - 1 : line] ?? top;
+    else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
+  }, [at, rows, tops]);
 
-  const move = (to: number) => {
-    if (shown.length > 0) setAt(Math.min(Math.max(to, 0), shown.length - 1));
-  };
   const onKey = (e: KeyboardEvent) => {
-    if (pressed(e, "grid.right")) {
+    const arrow = (["right", "left", "down", "up"] as const).find((way) => pressed(e, `grid.${way}`));
+    if (arrow !== undefined) {
       e.preventDefault();
-      move(at + 1);
-    } else if (pressed(e, "grid.left")) {
-      e.preventDefault();
-      move(at - 1);
-    } else if (pressed(e, "grid.down")) {
-      e.preventDefault();
-      move(at + ICON_COLUMNS);
-    } else if (pressed(e, "grid.up")) {
-      e.preventDefault();
-      move(at - ICON_COLUMNS);
+      setAt(stepIcon(rows, at, arrow));
     } else if (pressed(e, "menu.choose")) {
       e.preventDefault();
       e.stopPropagation();
@@ -141,12 +151,53 @@ function IconPanel({ current, label, onPick, onClose }: {
     }
   };
 
-  const rows = Math.ceil(shown.length / ICON_COLUMNS);
-  const first = Math.max(Math.floor(scrollTop / ROW) - SPARE_ROWS, 0);
-  const last = Math.min(first + VISIBLE_ROWS + SPARE_ROWS * 2, rows);
-  const cells = shown.slice(first * ICON_COLUMNS, last * ICON_COLUMNS);
+  // The rows that reach into sight, and the spare ones past each end.
+  const past = (y: number) => {
+    const index = tops.findIndex((top) => top > y);
+    return index === -1 ? rows.length : index - 1;
+  };
+  const first = Math.max(past(scrollTop) - SPARE_ROWS, 0);
+  const last = Math.min(past(scrollTop + VIEW - 1) + 1 + SPARE_ROWS, rows.length);
   const active = shown[at];
   const optionId = (index: number) => `${gridId}-${index}`;
+  const cell = (name: string, index: number) => (
+    <div
+      key={index}
+      id={optionId(index)}
+      role="option"
+      aria-selected={name === current}
+      aria-label={iconLabel(name)}
+      className={`icon-button hoverable icon-picker-cell${index === at ? " active" : ""}${name === current ? " chosen" : ""}`}
+      onMouseEnter={() => setAt(index)}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => onPick(name)}
+    >
+      <NamedIcon name={name} fallback={name} />
+    </div>
+  );
+  const line = (row: Extract<PickerRow, { kind: "icons" }>) => (
+    <div key={row.start} className="icon-picker-row" role="presentation">
+      {row.icons.map((name, offset) => cell(name, row.start + offset))}
+    </div>
+  );
+
+  // The rows drawn, gathered under their section: each is a `group` named by its label, whether or
+  // not its heading row is among them.
+  const drawn: { section: string | null; children: ReactNode[] }[] = [];
+  let section: string | null = null;
+  rows.slice(0, last).forEach((row, index) => {
+    if (row.kind === "heading") section = row.label;
+    if (index < first) return;
+    let group = drawn[drawn.length - 1];
+    if (group === undefined || group.section !== section) drawn.push((group = { section, children: [] }));
+    group.children.push(
+      row.kind === "heading" ? (
+        <div key="heading" className="icon-picker-heading" role="presentation">{row.label}</div>
+      ) : (
+        line(row)
+      ),
+    );
+  });
 
   return (
     <div className="icon-picker-panel surface" role="dialog" aria-label={`Choose the ${label.toLowerCase()}`}>
@@ -179,27 +230,18 @@ function IconPanel({ current, label, onPick, onClose }: {
             role="listbox"
             aria-label="Icons"
             aria-busy={catalogue === null || undefined}
-            style={{ height: rows * ROW }}
+            style={{ height: tops[rows.length] }}
           >
-            <div className="icon-picker-rows" style={{ transform: `translateY(${first * ROW}px)` }}>
-              {cells.map((name, offset) => {
-                const index = first * ICON_COLUMNS + offset;
-                return (
-                  <div
-                    key={name}
-                    id={optionId(index)}
-                    role="option"
-                    aria-selected={name === current}
-                    aria-label={iconLabel(name)}
-                    className={`icon-button hoverable icon-picker-cell${index === at ? " active" : ""}${name === current ? " chosen" : ""}`}
-                    onMouseEnter={() => setAt(index)}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => onPick(name)}
-                  >
-                    <NamedIcon name={name} fallback={name} />
+            <div className="icon-picker-rows" role="presentation" style={{ transform: `translateY(${tops[first] ?? 0}px)` }}>
+              {drawn.map((group) =>
+                group.section === null ? (
+                  group.children
+                ) : (
+                  <div key={group.section} role="group" aria-label={group.section}>
+                    {group.children}
                   </div>
-                );
-              })}
+                ),
+              )}
             </div>
           </div>
         )}
