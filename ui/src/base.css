@@ -577,9 +577,37 @@ input.checkbox:focus-visible {
   background-color: var(--bg-hover);
 }
 
-/* Pushes what acts on the view (Update view, Create view, Display, the switch) to the right. */
-.filters-spacer {
-  flex: 1;
+/* The chips of the filters on: they wrap among themselves, in the room the right group leaves. */
+.filters-chips {
+  display: flex;
+  flex: 1 1 140px;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.filters-chips:empty {
+  display: none;
+}
+
+/* What acts on the view (count, Update view, Create view, filter, view): at the right, never apart. */
+.filters-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* The filter and view buttons of the bar. */
+.bar-icon-button {
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+}
+
+.bar-icon-button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .button.filters-small-button {
@@ -587,7 +615,6 @@ input.checkbox:focus-visible {
 }
 
 .filter-count {
-  margin-left: auto;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   font-size: var(--type-meta-size);
@@ -2184,11 +2211,6 @@ input.checkbox:focus-visible {
 
 .surface[data-state="closed"] {
   pointer-events: none;
-}
-
-/* The menus of base.css and the screens open away from their trigger's edge. */
-.menu.surface {
-  --surface-origin: top left;
 }
 
 /*

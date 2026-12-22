@@ -1,6 +1,6 @@
 /*
  * A list's filter menu (FilterMenu.tsx): an icon button with the count of filters on, its popover
- * (as the Actions run list's), and one chip per filter beside it.
+ * (as the Actions run list's), and one chip per filter on. The button's look is `.bar-icon-button`.
  */
 .filter-pop {
   position: relative;
@@ -13,13 +13,6 @@
   gap: 4px;
   grid-auto-flow: column;
   padding: 0 7px;
-  border: 1px solid var(--border-default);
-  color: var(--text-secondary);
-}
-
-.filter-pop-button:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
 }
 
 .filter-pop-count {
@@ -29,7 +22,6 @@
 }
 
 .menu.surface.filter-pop-panel {
-  --surface-origin: top left;
   display: flex;
   flex-direction: column;
   gap: 8px;

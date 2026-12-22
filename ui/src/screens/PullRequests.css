@@ -78,7 +78,7 @@
   }
 }
 
-/* The filter bar: the text, the author switch and the filter menu with its chips, over both panes. */
+/* The filter bar: the text, the author switch, the chips and the filter button, over both panes. */
 .filters.pr-filters {
   grid-row: 1;
   grid-column: 1 / -1;
