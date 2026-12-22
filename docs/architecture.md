@@ -163,6 +163,7 @@ The parts of milestones 1 to 10 and 12 a newcomer asks about first. Details live
 - **`ui` (React 19, TypeScript 6.0, Vite):**
   - `store/`: pure in-memory store (`loadStore`, `applyFetched`, selectors), serialized fetch queue, and optimistic previews (`edit`) protected against older in-flight fetches ([ADR-0006](adr/0006-ui-reads-from-memory.md)).
   - `screens/`: each screen is a component and a pure module beside it (`IssueList.tsx` and `issue-list.ts`): the rules and words are in the pure one, tested without a browser. List and board share filters and selection.
+  - `screens/leave-guard.ts`: text edited in place registers here while open, and every way out of a page (the navigation functions of `App.tsx`) goes through `leaveGuards.leave`, so it asks before dropping typed text. `editor/text-history.ts` is the title's undo history.
   - `screens/DialogShell.tsx`: the frame of every dialog. It owns `Esc`, `Tab` and giving the focus back. While one is open, `App.tsx` passes one `keysOff` to every page.
   - `screens/command-palette.ts`: the commands. Where a page can go is one required object, so a page that forgets a destination does not compile.
   - `screens/scope.ts`: the scope of navigation: All issues, one project, or Not in a project. The picked scope lives in `App.tsx`; an issue opened from outside it (Inbox, pull request, linked issue) moves to a scope that shows it.
