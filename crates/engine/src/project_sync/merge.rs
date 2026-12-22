@@ -44,7 +44,15 @@ pub(crate) struct Doc {
 }
 
 type SourceKey<'a> = (&'a str, &'a str, Option<&'a str>);
-type Rank<'a> = (i64, bool, Option<i64>, &'a str, &'a str, Option<&'a str>, Vec<SourceKey<'a>>);
+type Rank<'a> = (
+    i64,
+    bool,
+    Option<i64>,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    Vec<SourceKey<'a>>,
+);
 
 /// What decides between two versions of one project: newest first, a deleted one over a live one
 /// on the same date, then the content, which only has to be the same on every computer.

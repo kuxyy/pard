@@ -100,7 +100,8 @@ pub(crate) fn local_doc(state: &Writer, skip: Vec<String>) -> Result<Doc, DbErro
 
 fn local_doc_in(c: &Connection, skip: &[String]) -> rusqlite::Result<Doc> {
     let mut doc = Doc::default();
-    let mut rows = c.prepare("SELECT id, name, icon, updated_at, deleted_at, color FROM pard_project")?;
+    let mut rows =
+        c.prepare("SELECT id, name, icon, updated_at, deleted_at, color FROM pard_project")?;
     let mut sources = c.prepare(
         "SELECT owner, repo, label FROM pard_project_source WHERE project_id = ?1
          ORDER BY position",

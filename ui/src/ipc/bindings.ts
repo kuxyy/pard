@@ -1221,7 +1221,7 @@ export type PardProjectDraftView_Deserialize = {
 	/**  The name of the Keyline drawing it wears (`box`, `rocket`). */
 	icon: string,
 	/**  The name of its hue (`blue`), or none. */
-	color: string | null,
+	color?: string | null,
 	sources: PardProjectSourceView_Deserialize[],
 };
 
@@ -1265,7 +1265,7 @@ export type PardProjectView_Deserialize = {
 	/**  The name of the Keyline drawing it wears (`box`, `rocket`). */
 	icon: string,
 	/**  The name of its hue (`blue`), or none. */
-	color: string | null,
+	color?: string | null,
 	sources: PardProjectSourceView_Deserialize[],
 };
 
@@ -1828,7 +1828,7 @@ export type SavedViewDraftView_Deserialize = {
 	name: string,
 	icon: string,
 	/**  The name of its hue (`blue`), or none. */
-	color: string | null,
+	color?: string | null,
 	project_id?: string | null,
 	pinned: boolean,
 	layout: ViewLayoutView,
@@ -1858,7 +1858,7 @@ export type SavedViewView_Deserialize = {
 	/**  The name of the Keyline drawing it wears (`layers`, `rocket`). */
 	icon: string,
 	/**  The name of its hue (`blue`), or none. */
-	color: string | null,
+	color?: string | null,
 	project_id?: string | null,
 	pinned: boolean,
 	layout: ViewLayoutView,

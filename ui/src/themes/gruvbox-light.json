@@ -47,6 +47,14 @@
     "syntax/number": "#A53200",
     "syntax/function": "#005CA0",
     "syntax/type": "#6E5700",
-    "syntax/comment": "#5E503D"
+    "syntax/comment": "#5E503D",
+    "hue/red": "#C9343A",
+    "hue/orange": "#B15200",
+    "hue/yellow": "#816C00",
+    "hue/green": "#167E2A",
+    "hue/teal": "#007A79",
+    "hue/blue": "#006FC3",
+    "hue/purple": "#8854C0",
+    "hue/pink": "#C0367F"
   }
 }

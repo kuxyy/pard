@@ -216,9 +216,12 @@ fn save_in(
     }
 
     let id = match current {
-        Some(p) if p.name == name && p.icon == draft.icon
-            && p.color == draft.color
-            && p.sources == sources => {
+        Some(p)
+            if p.name == name
+                && p.icon == draft.icon
+                && p.color == draft.color
+                && p.sources == sources =>
+        {
             return Ok(Saved {
                 id: p.id.clone(),
                 changed: Changed::default(),
