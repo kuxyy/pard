@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { calls, mockIpc, snap } from "./tauri-mock.ts";
+import { answer, calls, failure, mockIpc, snap } from "./tauri-mock.ts";
 
 // A pull request's title and description edit where they are read, saving through `edit_pr` with
 // only what changed; the viewer's own comments get Edit and Delete as an issue's do.
@@ -182,4 +182,69 @@ test("at 1200 px the PR list is 320 px wide and the metadata strip is one row", 
   const items = await detail(page).locator(".pr-meta-item").evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
   expect(items.length).toBeGreaterThan(1);
   expect(new Set(items).size).toBe(1);
+});
+
+const question = (page: Page) => detail(page).getByRole("alertdialog", { name: "Discard your changes?" });
+const title = (page: Page) => detail(page).getByRole("textbox", { name: "Title" });
+
+test("leaving a pull request with typed text asks; Save goes on only once the edit was taken", async ({ page }) => {
+  await signedIn(page);
+  await openPr(page);
+  await answer(page, "edit_pr", failure("The edit was not queued."));
+  await page.keyboard.press("e");
+  await page.keyboard.type("!");
+  const inbox = page.locator(".sidebar").getByRole("button", { name: "Inbox" });
+  await inbox.click();
+  await question(page).getByRole("button", { name: /^Save/ }).click();
+  // Refused: still here, with the text and the reason.
+  await expect(detail(page).getByText("The edit was not queued.")).toBeVisible();
+  await expect(title(page)).toHaveValue("PR 6!");
+
+  await answer(page, "edit_pr", true);
+  await inbox.click();
+  await question(page).getByRole("button", { name: /^Save/ }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+  expect((await calls(page, "edit_pr")).map((c) => c.args)).toEqual([
+    { prId: "PR_6", title: "PR 6!", body: null },
+    { prId: "PR_6", title: "PR 6!", body: null },
+  ]);
+});
+
+test("a filter that hides the pull request being edited keeps its text open", async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 900 });
+  await signedIn(page);
+  await openPr(page);
+  await page.keyboard.press("e");
+  await page.keyboard.type("!");
+  await page.getByRole("searchbox", { name: "Filter pull requests" }).fill("nothing matches this");
+  await expect(page.getByRole("listbox", { name: "Pull requests" }).getByRole("option")).toHaveCount(0);
+  await expect(title(page)).toHaveValue("PR 6!");
+});
+
+// The breadcrumbs' line is the bar's: only a question at the narrowest window reaches the first crumb.
+test("the bar moves nothing and covers none of the pull request's own buttons, at rest or while it asks", async ({ page }) => {
+  for (const width of [1500, 950, 720]) {
+    await page.setViewportSize({ width, height: 900 });
+    await signedIn(page);
+    await openPr(page);
+    const reading = await detail(page).getByRole("heading", { level: 1 }).boundingBox();
+    await page.keyboard.press("e");
+    const field = await title(page).boundingBox();
+    expect(Math.abs((field?.y ?? 0) - (reading?.y ?? 0)), `the title stays put at ${width} px`).toBeLessThanOrEqual(2);
+    await page.keyboard.type("!");
+    const covered = () => detail(page).evaluate((root) => {
+      const bar = root.querySelector(".edit-bar");
+      return [...root.querySelectorAll("button, a, select")].filter((el) => {
+        const { left, top, width: w, height: h } = el.getBoundingClientRect();
+        if (w === 0 || bar === null || bar.contains(el) || el.closest(".pr-crumbs") !== null) return false;
+        const at = document.elementFromPoint(left + w / 2, top + h / 2);
+        return at !== null && bar.contains(at);
+      }).map((el) => el.getAttribute("aria-label") ?? el.textContent);
+    });
+    expect(await covered(), `at ${width} px`).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(question(page)).toBeVisible();
+    expect(await covered(), `asking, at ${width} px`).toEqual([]);
+    await question(page).getByRole("button", { name: /^Discard/ }).click();
+  }
 });
