@@ -1,7 +1,8 @@
 import "./Select.css";
-import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { pressed } from "../shortcuts/registry.ts";
+import { usePlacement } from "./use-popover.ts";
 import { usePresence } from "./use-presence.ts";
 import { flattenOptions, isGroup, placeBox, shownLabel, stepActive, type SelectItem, type SelectOption } from "./select-menu.ts";
 
@@ -57,29 +58,18 @@ export function Select({ value, options, onChange, className, disabled, id, ...r
     if (option !== undefined && option.value !== value) onChange(option.value);
   };
 
-  const place = useCallback(() => {
-    const button = trigger.current;
-    const menu = list.current;
-    if (button === null || menu === null) return;
-    const from = button.getBoundingClientRect();
-    menu.style.minWidth = `${from.width}px`;
-    // The list is in <body>: it takes the trigger's font, which a screen may set to the mono one.
-    menu.style.fontFamily = getComputedStyle(button).fontFamily;
-    const { top, left } = placeBox(
-      from,
-      { width: menu.offsetWidth, height: menu.offsetHeight },
-      { width: window.innerWidth, height: window.innerHeight },
-    );
-    menu.style.top = `${top}px`;
-    menu.style.left = `${left}px`;
-    // It grows from the trigger: from above it when the list opened there.
-    menu.style.setProperty("--surface-origin", top < from.top ? "left bottom" : "left top");
-  }, []);
-
-  // After every render: the options may change under an open list.
-  useLayoutEffect(() => {
-    if (open) place();
-  });
+  usePlacement(
+    open,
+    list,
+    (size, view) => (trigger.current === null ? null : placeBox(trigger.current.getBoundingClientRect(), size, view)),
+    (menu) => {
+      const button = trigger.current;
+      if (button === null) return;
+      menu.style.minWidth = `${button.getBoundingClientRect().width}px`;
+      // The list is in <body>: it takes the trigger's font, which a screen may set to the mono one.
+      menu.style.fontFamily = getComputedStyle(button).fontFamily;
+    },
+  );
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -88,14 +78,8 @@ export function Select({ value, options, onChange, className, disabled, id, ...r
       if (!trigger.current?.contains(e.target) && !list.current?.contains(e.target)) setAt(null);
     };
     window.addEventListener("pointerdown", outside, true);
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      window.removeEventListener("pointerdown", outside, true);
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
-    };
-  }, [open, place]);
+    return () => window.removeEventListener("pointerdown", outside, true);
+  }, [open]);
 
   // The active option stays in view while the arrows move.
   useLayoutEffect(() => {

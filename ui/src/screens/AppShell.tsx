@@ -59,6 +59,7 @@ import {
   type OptionalModuleId,
   type SidebarPreferences,
 } from "./sidebar-prefs.ts";
+import { usePanelPlacement } from "./use-popover.ts";
 import { pinnedViewMenu } from "./sidebar-projects.ts";
 import { SidebarProjects } from "./SidebarProjects.tsx";
 import { initialReadRunning } from "./initial-read.ts";
@@ -690,6 +691,9 @@ function BrandMenu({
     };
   }, [open, close]);
 
+  const panel = useRef<HTMLDivElement>(null);
+  usePanelPlacement(open, trigger, panel, "start");
+
   useLayoutEffect(() => {
     if (!open) return;
     container.current?.querySelectorAll<HTMLElement>('[role="menuitem"]')[at]?.focus();
@@ -734,7 +738,7 @@ function BrandMenu({
         <SidebarChevron expanded={open} />
       </button>
       {open && (
-        <div className="sidebar-popover surface" role="menu" aria-label="App menu" onKeyDown={onMenuKey}>
+        <div ref={panel} className="sidebar-popover surface" role="menu" aria-label="App menu" onKeyDown={onMenuKey}>
           {items.map((item, idx) => (
             <div key={item.id}>
               {item.separatorBefore && <div className="sidebar-popover-sep" role="separator" />}
@@ -810,6 +814,9 @@ function CustomizeWorkspaceMenu({
     };
   }, [open, close]);
 
+  const panel = useRef<HTMLDivElement>(null);
+  usePanelPlacement(open, triggerRef, panel, "end");
+
   useLayoutEffect(() => {
     if (!open) return;
     container.current?.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')[at]?.focus();
@@ -854,7 +861,7 @@ function CustomizeWorkspaceMenu({
         )}
       </Tooltip>
       {open && (
-        <div className="sidebar-popover sidebar-customize-popover surface" role="menu" aria-label="Workspace modules" onKeyDown={onMenuKey}>
+        <div ref={panel} className="sidebar-popover sidebar-customize-popover surface" role="menu" aria-label="Workspace modules" onKeyDown={onMenuKey}>
           <div className="sidebar-popover-heading">Show in Workspace</div>
           {OPTIONAL_MODULE_ORDER.map((id, idx) => {
             const visible = !isModuleHidden(prefs, id);

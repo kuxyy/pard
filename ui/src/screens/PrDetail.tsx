@@ -54,7 +54,7 @@ import {
   type WriteItem,
 } from "./pr-detail.ts";
 import { formatStepDuration } from "./relative-time.ts";
-import { placeBox } from "./select-menu.ts";
+import { usePanelPlacement } from "./use-popover.ts";
 import { usePresence } from "./use-presence.ts";
 import { RichText } from "./RichText.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -266,8 +266,7 @@ export function PrDetail({
       hidePopover();
       return;
     }
-    const anchor = trigger.current?.getBoundingClientRect();
-    if (anchor) setPopover({ kind, anchor, open: true, id: (popover?.id ?? 0) + 1 });
+    if (trigger.current) setPopover({ kind, open: true, id: (popover?.id ?? 0) + 1 });
   };
   const hidePopover = () => setPopover((p) => (p === null ? null : { ...p, open: false }));
   // Asked from outside: the same press of "Add reviewer", which is on the Overview.
@@ -775,7 +774,6 @@ export function PrDetail({
         <ChecksPopover
           key={popover.id}
           open={popover.open}
-          anchor={popover.anchor}
           trigger={checksTrigger}
           checks={checks}
           rerun={targets.length > 0 ? { asked: retryAsked, run: retry } : null}
@@ -787,7 +785,6 @@ export function PrDetail({
         <ReviewerPopover
           key={popover.id}
           open={popover.open}
-          anchor={popover.anchor}
           trigger={reviewersTrigger}
           choices={reviewerChoices}
           requested={pr.requested_reviewers}
@@ -802,18 +799,9 @@ export function PrDetail({
 
 interface PopoverState {
   kind: "checks" | "reviewers";
-  anchor: DOMRect;
   open: boolean;
   id: number;
 }
-
-/** docs/design.md › Menu with search, after Linear's checks and people menus: 300 px wide. */
-const POPOVER_WIDTH = 300;
-const POPOVER_SEARCH = 36;
-const POPOVER_ROW = 32;
-const POPOVER_HEADING = 28;
-/** Rows shown before the list scrolls. */
-const POPOVER_VISIBLE = 10;
 
 /** One row of a popover: what it reads as, how it looks, and what picking it does. */
 interface PopoverRow {
@@ -841,7 +829,6 @@ function PrPopover({
   open,
   label,
   placeholder,
-  anchor,
   trigger,
   query,
   onQuery,
@@ -853,7 +840,6 @@ function PrPopover({
   open: boolean;
   label: string;
   placeholder: string;
-  anchor: DOMRect;
   trigger: RefObject<HTMLButtonElement | null>;
   query: string;
   onQuery: (query: string) => void;
@@ -871,9 +857,7 @@ function PrPopover({
   const listId = `pr-popover-${label.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}`;
 
   const rows = sections.reduce((n, s) => n + s.rows.length, 0);
-  const headings = sections.filter((s) => s.heading !== null).length;
-  const height = POPOVER_SEARCH + 8 + POPOVER_ROW * Math.min(Math.max(rows, 1), POPOVER_VISIBLE) + POPOVER_HEADING * headings;
-  const place = placeBox(anchor, { width: POPOVER_WIDTH, height }, { width: window.innerWidth, height: window.innerHeight });
+  usePanelPlacement(open, trigger, root, "start");
 
   useLayoutEffect(() => {
     if (activeId === null) return;
@@ -914,7 +898,6 @@ function PrPopover({
       className="menu field-menu pr-popover surface"
       role="dialog"
       aria-label={label}
-      style={{ top: place.top, left: place.left }}
       onKeyDown={onKey}
       onMouseDown={(e) => {
         if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
@@ -982,7 +965,6 @@ function PrPopover({
  */
 function ChecksPopover({
   open,
-  anchor,
   trigger,
   checks,
   rerun,
@@ -990,7 +972,6 @@ function ChecksPopover({
   onClose,
 }: {
   open: boolean;
-  anchor: DOMRect;
   trigger: RefObject<HTMLButtonElement | null>;
   checks: readonly Check[];
   /** The failing checks that can be re-run, and whether that was asked already. */
@@ -1056,7 +1037,6 @@ function ChecksPopover({
       open={open}
       label="Checks"
       placeholder="Open pull request checks..."
-      anchor={anchor}
       trigger={trigger}
       query={query}
       onQuery={setQuery}
@@ -1073,7 +1053,6 @@ function ChecksPopover({
  */
 function ReviewerPopover({
   open,
-  anchor,
   trigger,
   choices,
   requested,
@@ -1082,7 +1061,6 @@ function ReviewerPopover({
   onClose,
 }: {
   open: boolean;
-  anchor: DOMRect;
   trigger: RefObject<HTMLButtonElement | null>;
   choices: readonly ReviewerChoice[];
   requested: PullRequest["requested_reviewers"];
@@ -1133,7 +1111,6 @@ function ReviewerPopover({
       open={open}
       label="Add reviewer"
       placeholder="Select people..."
-      anchor={anchor}
       trigger={trigger}
       query={query}
       onQuery={setQuery}

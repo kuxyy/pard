@@ -1,10 +1,11 @@
 import "./IconPicker.css";
-import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { iconLabel, iconName, orderedNames, searchIcons } from "../icons/catalogue.ts";
 import { useCatalogue } from "../icons/icon-catalogue.ts";
 import { NamedIcon } from "../icons/ProjectIcons.tsx";
 import { pressed } from "../shortcuts/registry.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { usePanelPlacement } from "./use-popover.ts";
 
 /** Icons per row of the grid, for the vertical arrows and the rows drawn. */
 export const ICON_COLUMNS = 8;
@@ -65,6 +66,7 @@ export function IconPicker({ icon, fallback, label, onPick }: Props) {
       </Tooltip>
       {open && (
         <IconPanel
+          button={button}
           current={current}
           label={label}
           onPick={(picked) => {
@@ -78,7 +80,8 @@ export function IconPicker({ icon, fallback, label, onPick }: Props) {
   );
 }
 
-function IconPanel({ current, label, onPick, onClose }: {
+function IconPanel({ button, current, label, onPick, onClose }: {
+  button: RefObject<HTMLButtonElement | null>;
   current: string;
   label: string;
   onPick: (icon: string) => void;
@@ -101,6 +104,9 @@ function IconPanel({ current, label, onPick, onClose }: {
     const worn = query.trim() === "" ? shown.indexOf(current) : -1;
     setAt(Math.max(worn, 0));
   }
+
+  const panel = useRef<HTMLDivElement>(null);
+  usePanelPlacement(true, button, panel, "start");
 
   useLayoutEffect(() => field.current?.focus(), []);
 
@@ -149,7 +155,7 @@ function IconPanel({ current, label, onPick, onClose }: {
   const optionId = (index: number) => `${gridId}-${index}`;
 
   return (
-    <div className="icon-picker-panel surface" role="dialog" aria-label={`Choose the ${label.toLowerCase()}`}>
+    <div ref={panel} className="icon-picker-panel surface" role="dialog" aria-label={`Choose the ${label.toLowerCase()}`}>
       <input
         ref={field}
         className="field icon-picker-search"

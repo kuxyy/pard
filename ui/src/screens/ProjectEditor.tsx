@@ -276,7 +276,7 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
                           aria-haspopup="dialog"
                           onClick={(e) => {
                             const box = e.currentTarget.getBoundingClientRect();
-                            setMenu({ repo, anchor: { left: box.left, top: box.top, bottom: box.bottom }, opener: e.currentTarget });
+                            setMenu({ repo, anchor: { left: box.left, top: box.top, right: box.right, bottom: box.bottom, element: e.currentTarget }, opener: e.currentTarget });
                           }}
                         >
                           Add label
