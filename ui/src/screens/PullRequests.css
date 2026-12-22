@@ -273,6 +273,7 @@
 }
 
 .pr-topbar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -281,6 +282,19 @@
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
   font-weight: var(--type-meta-weight);
+}
+
+/* The edit bar on the breadcrumbs' line, at the right end, over the PR number: one line, above the buttons. */
+.pr-topbar .edit-bar {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 20px;
+  max-width: none;
+}
+
+.pr-topbar .edit-bar-surface {
+  top: -17px;
 }
 
 .pr-crumbs {
@@ -381,12 +395,6 @@
 .pr-detail .detail-main {
   flex: 1;
   padding: 4px 8px 32px 20px;
-}
-
-/* The edit bar cancels this scroller's own top padding (base.css › .edit-bar). */
-.pr-detail .edit-bar {
-  top: -4px;
-  margin-top: -4px;
 }
 
 .pr-byline {

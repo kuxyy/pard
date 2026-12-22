@@ -1023,24 +1023,56 @@ input.checkbox:focus-visible {
 }
 
 /*
- * Save and Cancel, or the question, at the top of text edited in place: it stays in sight at any
- * scroll. The negative top cancels the scroller's own padding.
+ * Save and Cancel, or the question, while text is edited in place: no room in the flow, so nothing
+ * moves. The holder sticks where it starts, on the breadcrumbs' line.
  */
 .edit-bar {
   position: sticky;
-  z-index: 1;
-  top: -12px;
+  z-index: 2;
+  top: 0;
+  height: 0;
+  max-width: 760px;
+}
+
+.edit-bar-surface {
+  position: absolute;
+  top: -8px;
+  right: 0;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-width: 760px;
-  margin: -12px 0 8px;
-  padding: 8px 0;
+  width: max-content;
+  max-width: 100%;
+  padding: 2px 2px 2px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-surface);
   background: var(--bg-panel);
+  box-shadow: var(--shadow-raised);
+}
+
+/* The surface is the box: the question needs none of its own. */
+.edit-bar .editor-ask {
+  padding: 0;
+  border: none;
+  background: none;
+}
+
+.edit-bar .editor-actions,
+.edit-bar .editor-ask {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  column-gap: 12px;
+}
+
+.edit-bar-buttons {
+  display: flex;
+  gap: 4px;
 }
 
 .edit-bar .problem {
   margin: 0;
+  padding: 4px 0;
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
 }
@@ -1565,9 +1597,9 @@ input.checkbox:focus-visible {
     padding: 0 0 32px;
   }
 
-  /* The whole issue scrolls here, and it has no padding to cancel. */
+  /* The whole issue scrolls here: the holder keeps the room the crumbs have above them. */
   .issue-detail .edit-bar {
-    top: 0;
+    top: 12px;
   }
 }
 

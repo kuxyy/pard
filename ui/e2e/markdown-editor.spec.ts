@@ -273,9 +273,6 @@ test("the title and the description edit where they are read: same place, same t
   await expect(status).toBeVisible();
   const reading = await firstLines(page);
   const statusAt = await status.boundingBox();
-  // The bar at the top pushes the page down as one block, from the breadcrumbs on.
-  const crumbs = detail(page).locator(".detail-crumbs");
-  const crumbsAt = await crumbs.boundingBox();
 
   // Clicking the text edits it there.
   const word = detail(page).getByLabel("Description").getByText("delta");
@@ -284,14 +281,13 @@ test("the title and the description edit where they are read: same place, same t
   await word.click({ position: { x: at.width - 1, y: at.height / 2 } });
   await expect(detail(page).getByRole("textbox", { name: "Description" })).toBeFocused();
   await expect(status).toBeVisible();
+  expect(await status.boundingBox()).toEqual(statusAt);
   await detail(page).getByRole("textbox", { name: "Title" }).waitFor();
-  const bar = ((await crumbs.boundingBox())?.y ?? 0) - (crumbsAt?.y ?? 0);
-  expect(await status.boundingBox()).toEqual({ ...statusAt, y: statusAt.y + bar });
   const editing = await firstLines(page);
 
   for (const part of ["title", "body"] as const) {
     expect(Math.abs(editing[part].x - reading[part].x), `${part} x`).toBeLessThanOrEqual(2);
-    expect(Math.abs(editing[part].y - bar - reading[part].y), `${part} y`).toBeLessThanOrEqual(2);
+    expect(Math.abs(editing[part].y - reading[part].y), `${part} y`).toBeLessThanOrEqual(2);
     expect(editing[part].fontSize, `${part} font-size`).toBe(reading[part].fontSize);
     expect(editing[part].lineHeight, `${part} line-height`).toBe(reading[part].lineHeight);
     expect(editing[part].fontFamily, `${part} font-family`).toBe(reading[part].fontFamily);
