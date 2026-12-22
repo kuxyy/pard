@@ -132,6 +132,24 @@ test("a sign-in problem is shown and trying again starts a new sign-in", async (
   expect(await calls(page, "sign_in")).toHaveLength(2);
 });
 
+// Issue #37: GitHub refused the refresh while the app was in use.
+test("a sign-in GitHub stops accepting takes the main screen to the sign-in, with the reason", async ({ page }) => {
+  await mockIpc(page, {
+    app_info: APP_INFO,
+    auth_state: true,
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
+    snapshot: { ...EMPTY_SNAPSHOT, issues: [issueView(1)] },
+    fetch: EMPTY_SNAPSHOT,
+  });
+  await page.goto("/");
+  await expect(page.locator(".issue-row.active")).toBeVisible();
+  await emit(page, "auth-changed", { signed_in: false, problem: "GitHub refused the sign-in. Sign in again." });
+  await expect(page.getByRole("alert")).toHaveText("GitHub refused the sign-in. Sign in again.");
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(page.locator(".issue-row")).toHaveCount(0);
+});
+
 test("a failed sign_in command is shown and Enter retries it", async ({ page }) => {
   await signedOut(page);
   await page.goto("/");
