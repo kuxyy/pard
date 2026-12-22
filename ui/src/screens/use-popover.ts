@@ -50,29 +50,73 @@ export function usePopoverDismiss({ open, root, close, closeOnBlur = false }: Di
   };
 }
 
+type Size = { width: number; height: number };
+
+/** Where a surface goes, in the window's coordinates, and the corner it grows from. */
+export interface Place {
+  top: number;
+  left: number;
+  origin: string;
+}
+
 /**
- * Lays an absolutely positioned panel out under its button, its right edge on the button's, or
- * above the button when the window has no room below (`placeBox`). Runs after every render, as
- * the panel's size may change while it is open.
+ * The one hook that applies a placement to a surface (`placeBox` decides it), after every render
+ * while it is open, as its size may change, and again when the window resizes or something
+ * scrolls. A surface taller than the window scrolls inside itself. `prepare` runs before the
+ * surface is measured.
  */
-export function usePanelPlacement(open: boolean, button: RefObject<HTMLElement | null>, panel: RefObject<HTMLElement | null>) {
+export function usePlacement(
+  open: boolean,
+  surface: RefObject<HTMLElement | null>,
+  place: (size: Size, view: Size) => Place | null,
+  prepare?: (box: HTMLElement) => void,
+) {
   useLayoutEffect(() => {
-    if (open) lay(button.current, panel.current);
+    if (!open) return;
+    const apply = () => {
+      const box = surface.current;
+      if (box === null) return;
+      prepare?.(box);
+      lay(box, place);
+    };
+    apply();
+    window.addEventListener("resize", apply);
+    window.addEventListener("scroll", apply, true);
+    return () => {
+      window.removeEventListener("resize", apply);
+      window.removeEventListener("scroll", apply, true);
+    };
   });
 }
 
-function lay(anchor: HTMLElement | null, box: HTMLElement | null) {
-  const from = anchor?.getBoundingClientRect();
-  const parent = box?.offsetParent?.getBoundingClientRect();
-  if (!box || !from || !parent) return;
-  const width = box.offsetWidth;
-  const { top, left } = placeBox(
-    { left: from.right - width, top: from.top, bottom: from.bottom },
-    { width, height: box.offsetHeight },
-    { width: window.innerWidth, height: window.innerHeight },
-  );
-  box.style.right = "auto";
-  box.style.top = `${top - parent.top}px`;
-  box.style.left = `${left - parent.left}px`;
-  box.style.setProperty("--surface-origin", top < from.top ? "bottom right" : "top right");
+/** `usePlacement` for a surface under its button: `end` puts their right edges together. */
+export function usePanelPlacement(
+  open: boolean,
+  button: RefObject<HTMLElement | null>,
+  panel: RefObject<HTMLElement | null>,
+  align: "start" | "end" = "end",
+) {
+  usePlacement(open, panel, (size, view) => {
+    const from = button.current?.getBoundingClientRect();
+    return from === undefined ? null : placeBox(from, size, view, align);
+  });
+}
+
+const EDGES = 16;
+
+function lay(box: HTMLElement, place: (size: Size, view: Size) => Place | null) {
+  const view = { width: window.innerWidth, height: window.innerHeight };
+  const scrolled = box.scrollTop;
+  // Measured from the corner with no limit of ours, so an earlier placement does not squeeze it.
+  Object.assign(box.style, { top: "0px", left: "0px", right: "auto", bottom: "auto", maxHeight: "", overflowY: "" });
+  const room = view.height - EDGES;
+  if (box.offsetHeight > room) Object.assign(box.style, { boxSizing: "border-box", maxHeight: `${room}px`, overflowY: "auto" });
+  box.scrollTop = scrolled;
+  const at = place({ width: box.offsetWidth, height: box.offsetHeight }, view);
+  if (at === null) return;
+  // A fixed surface is laid out in the window; an absolute one in its offset parent.
+  const parent = getComputedStyle(box).position === "fixed" ? undefined : box.offsetParent?.getBoundingClientRect();
+  box.style.top = `${at.top - (parent?.top ?? 0)}px`;
+  box.style.left = `${at.left - (parent?.left ?? 0)}px`;
+  box.style.setProperty("--surface-origin", at.origin);
 }

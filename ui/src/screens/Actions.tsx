@@ -23,7 +23,7 @@ import { Select } from "./Select.tsx";
 import { RunFilterMenu } from "./RunFilterMenu.tsx";
 import { BulkAction, BulkPill } from "./BulkPill.tsx";
 import { useSelection } from "./use-selection.ts";
-import { placeBox } from "./select-menu.ts";
+import { usePanelPlacement } from "./use-popover.ts";
 import { usePresence } from "./use-presence.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
@@ -588,17 +588,11 @@ function ActionMenu({ label, items }: { label: string; items: readonly MenuItem[
     button.current?.focus();
   };
 
+  usePanelPlacement(open, button, menu, "start");
+
   useLayoutEffect(() => {
-    const from = button.current;
     const box = menu.current;
-    if (at === null || from === null || box === null) return;
-    const { top, left } = placeBox(
-      from.getBoundingClientRect(),
-      { width: box.offsetWidth, height: box.offsetHeight },
-      { width: window.innerWidth, height: window.innerHeight },
-    );
-    box.style.top = `${top}px`;
-    box.style.left = `${left}px`;
+    if (at === null || box === null) return;
     box.querySelectorAll<HTMLElement>("[role=menuitem]")[at]?.focus();
   }, [at]);
 

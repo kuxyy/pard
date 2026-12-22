@@ -5,7 +5,7 @@ import { BoardViewIcon, ListViewIcon, SplitViewIcon, TimelineViewIcon } from "..
 import type { Jump } from "../shortcuts/go.ts";
 import { chips, pressed, type ShortcutId } from "../shortcuts/registry.ts";
 import { Tooltip } from "./Tooltip.tsx";
-import { usePopoverDismiss } from "./use-popover.ts";
+import { usePanelPlacement, usePopoverDismiss } from "./use-popover.ts";
 import { usePresence } from "./use-presence.ts";
 import "./ViewSwitcher.css";
 
@@ -56,7 +56,7 @@ const STOPS: readonly Stop[] = [
 const FIRST_STYLE = VIEWS.length;
 
 /**
- * The one view switch of All issues and of every pard project's page (ADR-0013): a button that
+ * The one view switch of All issues and of every pard project's page (ADR-0013): an icon button that
  * wears the view on screen and opens a menu of the four (owner, 2026-12-20: one button, at the
  * right of the bar). Under them, one row split in two holds how the list looks, the priority
  * icons as Lines or Bars (what the Display button held). `↑`/`↓` move by row, `←`/`→` between
@@ -85,6 +85,8 @@ export function ViewSwitcher({ view, onChange, priorityIcons, onPriorityIcons }:
     if (stop.kind === "view" && stop.id !== view) onChange(stop.id);
     if (stop.kind === "style" && stop.value !== priorityIcons) onPriorityIcons(stop.value);
   };
+
+  usePanelPlacement(open, button, menu);
 
   useLayoutEffect(() => {
     if (open) menu.current?.querySelectorAll<HTMLElement>("[role=menuitemradio]")[at]?.focus();
@@ -125,7 +127,7 @@ export function ViewSwitcher({ view, onChange, priorityIcons, onPriorityIcons }:
           <button
             ref={button}
             type="button"
-            className="button secondary display-button view-menu-button"
+            className="icon-button hoverable bar-icon-button view-menu-button"
             aria-label={`View: ${current.label}`}
             aria-haspopup="menu"
             aria-expanded={open}
@@ -140,7 +142,6 @@ export function ViewSwitcher({ view, onChange, priorityIcons, onPriorityIcons }:
             {...trigger}
           >
             <Current className="view-switch-icon" />
-            {current.label}
           </button>
         )}
       </Tooltip>

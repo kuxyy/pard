@@ -51,7 +51,7 @@ import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
 import { detailAction, stepOpen } from "./issue-detail.ts";
 import { isTyping } from "../shortcuts/go.ts";
 import { EmptyState } from "./EmptyState.tsx";
-import { IssueFilterMenu, type FilterOptions } from "./IssueFilterMenu.tsx";
+import { IssueFilterChips, IssueFilterMenu, type FilterOptions } from "./IssueFilterMenu.tsx";
 import type { FilterField } from "./issue-filters.ts";
 import { Avatar } from "./Avatar.tsx";
 import { FieldMenu, FieldNote, anchorOf, fieldMarker, type Anchor } from "./FieldMenu.tsx";
@@ -971,41 +971,46 @@ export function IssueList({
             onChange={(e) => filter({ text: e.target.value })}
           />
         </span>
-        <IssueFilterMenu filters={filters} options={filterOptions} onChange={filter} request={filterRequest} />
-        <span className="filters-spacer" />
-        {activeView !== null && viewDiffers(activeView, filters, view) && (
-          <>
-            {onUpdateView && (
-              <button type="button" className="button secondary filters-small-button" onClick={onUpdateView}>
-                Update view
-              </button>
-            )}
-            {onResetView && (
-              <button type="button" className="button tertiary filters-small-button" onClick={onResetView}>
-                Reset
-              </button>
-            )}
-          </>
-        )}
-        {onSaveView && (
-          <Tooltip label={scope.kind === "project" ? "Create a view of this project" : "Create a view"}>
-            {(trigger) => (
-              <button
-                type="button"
-                className="icon-button hoverable filters-create-view"
-                aria-label="Create view"
-                onClick={onSaveView}
-                {...trigger}
-              >
-                <PlusIcon />
-              </button>
-            )}
-          </Tooltip>
-        )}
-        <ViewSwitcher view={view} onChange={onViewChange} priorityIcons={priorityIcons} onPriorityIcons={onPriorityIcons} />
-        <span className="secondary filter-count">
-          {shown.length === issues.length ? `${issues.length}` : `${shown.length} of ${issues.length}`}
-        </span>
+        <div className="filters-chips">
+          <IssueFilterChips filters={filters} options={filterOptions} onChange={filter} />
+        </div>
+        <div className="filters-actions">
+          <span className="secondary filter-count">
+            {shown.length === issues.length ? `${issues.length}` : `${shown.length} of ${issues.length}`}
+          </span>
+          {activeView !== null && viewDiffers(activeView, filters, view) && (
+            <>
+              {onUpdateView && (
+                <button type="button" className="button secondary filters-small-button" onClick={onUpdateView}>
+                  Update view
+                </button>
+              )}
+              {onResetView && (
+                <button type="button" className="button tertiary filters-small-button" onClick={onResetView}>
+                  Reset
+                </button>
+              )}
+            </>
+          )}
+          {onSaveView && (
+            <Tooltip label={scope.kind === "project" ? "Create a view of this project" : "Create a view"}>
+              {(trigger) => (
+                <button
+                  type="button"
+                  className="button secondary filters-small-button filters-create-view"
+                  aria-label="Create view"
+                  onClick={onSaveView}
+                  {...trigger}
+                >
+                  <PlusIcon />
+                  Create view
+                </button>
+              )}
+            </Tooltip>
+          )}
+          <IssueFilterMenu filters={filters} options={filterOptions} onChange={filter} request={filterRequest} />
+          <ViewSwitcher view={view} onChange={onViewChange} priorityIcons={priorityIcons} onPriorityIcons={onPriorityIcons} />
+        </div>
       </div>
 
       <div className="issue-view">
