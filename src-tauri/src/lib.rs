@@ -37,7 +37,7 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_specta::Event;
 use tokio::sync::{Mutex, Notify};
 
-use sync_loop::Next;
+use sync_loop::{AfterRefresh, Next, Refreshed};
 
 /// What the window shows before any data exists.
 #[derive(Debug, Clone, Serialize, Type)]
@@ -693,10 +693,15 @@ impl App {
     /// Keeps a new token: keychain first, so a crash cannot lose it.
     async fn accept(&self, token: Token) -> Result<(), String> {
         keychain::save(&token).map_err(|e| e.to_string())?;
+        self.keep(token).await;
+        Ok(())
+    }
+
+    /// Uses a new token from now on.
+    async fn keep(&self, token: Token) {
         self.github.set_token(token.access_token.clone());
         *self.token.lock().await = Some(token);
         self.wake.notify_one();
-        Ok(())
     }
 
     async fn forget(&self) -> Result<(), String> {
@@ -705,22 +710,29 @@ impl App {
         keychain::delete().map_err(|e| e.to_string())
     }
 
-    /// Trades the refresh token for a new pair. False when that is not possible.
-    async fn refresh(&self) -> bool {
+    /// Trades the refresh token for a new pair.
+    async fn refresh(&self) -> Refreshed {
         let refresh_token = match self.token.lock().await.as_ref() {
             Some(Token {
                 refresh_token: Some(r),
                 ..
             }) => r.clone(),
-            _ => return false,
+            _ => return Refreshed::Refused,
         };
-        match self.sign_in.refresh(&refresh_token, self.clock.now()).await {
-            Ok(Grant::Granted(token)) => self.accept(token).await.is_ok(),
-            _ => false,
+        let answer = self.sign_in.refresh(&refresh_token, self.clock.now()).await;
+        let refreshed = sync_loop::refreshed(&answer);
+        if let Ok(Grant::Granted(token)) = answer
+            && let Err(e) = self.accept(token.clone()).await
+        {
+            // The old pair is already dead at GitHub: the new one is kept in memory only.
+            eprintln!("pard: the renewed token was not stored: {e}");
+            self.keep(token).await;
         }
+        refreshed
     }
 
-    async fn refresh_if_due(&self) {
+    /// Refreshes a token about to expire; `None` when it was not due.
+    async fn refresh_if_due(&self) -> Option<Refreshed> {
         let due = self
             .token
             .lock()
@@ -728,9 +740,28 @@ impl App {
             .as_ref()
             .is_some_and(|t| t.should_refresh(self.clock.now()));
         if due {
-            self.refresh().await;
+            Some(self.refresh().await)
+        } else {
+            None
         }
     }
+}
+
+/// Forgets a token GitHub refused and says why on the sign-in screen. Local data stays.
+async fn sign_out_refused(app: &AppHandle) {
+    let state = app.state::<App>();
+    // The user signed out while GitHub was being asked: there is nothing to report.
+    if !state.signed_in().await {
+        return;
+    }
+    let problem = state.forget().await.err();
+    let _sent = AuthChanged {
+        signed_in: false,
+        problem: Some(
+            problem.unwrap_or_else(|| "GitHub refused the sign-in. Sign in again.".to_string()),
+        ),
+    }
+    .emit(app);
 }
 
 #[tauri::command]
@@ -1202,12 +1233,23 @@ async fn run_loop(app: AppHandle) {
         }))
         .await;
     let mut just_refreshed = false;
+    // Refreshes in a row that could not reach GitHub, for the backoff.
+    let mut unreachable = 0_u32;
     loop {
         if !state.signed_in().await {
+            unreachable = 0;
             state.wake.notified().await;
             continue;
         }
-        state.refresh_if_due().await;
+        match state.refresh_if_due().await {
+            Some(Refreshed::Refused) => {
+                sign_out_refused(&app).await;
+                continue;
+            }
+            Some(Refreshed::Renewed) => unreachable = 0,
+            // The access token still has minutes left.
+            Some(Refreshed::Unreachable) | None => {}
+        }
         let advanced = state.engine.advance(state.attention()).await;
         report(&app, &advanced);
         if state.engine.has_pending_demands() {
@@ -1216,24 +1258,33 @@ async fn run_loop(app: AppHandle) {
         match sync_loop::after_advance(&advanced, state.clock.now(), just_refreshed) {
             Next::Sleep { ms } => {
                 just_refreshed = false;
-                tokio::select! {
-                    () = tokio::time::sleep(Duration::from_millis(ms.unsigned_abs())) => {}
-                    () = state.wake.notified() => {}
+                sleep_or_wake(&state, ms).await;
+            }
+            Next::Refresh => {
+                let refreshed = state.refresh().await;
+                unreachable = match refreshed {
+                    Refreshed::Unreachable => unreachable.saturating_add(1),
+                    Refreshed::Renewed | Refreshed::Refused => 0,
+                };
+                match sync_loop::after_refresh(refreshed, unreachable) {
+                    AfterRefresh::Advance => just_refreshed = true,
+                    AfterRefresh::SignOut => sign_out_refused(&app).await,
+                    AfterRefresh::Wait { ms } => sleep_or_wake(&state, ms).await,
                 }
             }
-            Next::Refresh => just_refreshed = state.refresh().await,
             Next::SignOut => {
                 just_refreshed = false;
-                let problem = state.forget().await.err();
-                let _sent = AuthChanged {
-                    signed_in: false,
-                    problem: Some(problem.unwrap_or_else(|| {
-                        "GitHub refused the sign-in. Sign in again.".to_string()
-                    })),
-                }
-                .emit(&app);
+                sign_out_refused(&app).await;
             }
         }
+    }
+}
+
+/// Sleeps this long, unless a focus change or an action wakes the loop first.
+async fn sleep_or_wake(state: &App, ms: i64) {
+    tokio::select! {
+        () = tokio::time::sleep(Duration::from_millis(ms.unsigned_abs())) => {}
+        () = state.wake.notified() => {}
     }
 }
 

@@ -550,6 +550,7 @@ async fn idle_readers_spend_nothing_unless_allowlisted() {
             id: None,
             name: "Backend".into(),
             icon: IconName::project("box"),
+            color: None,
             sources: vec![ProjectSource {
                 repo: repo(0),
                 label: None,

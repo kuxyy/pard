@@ -14,7 +14,9 @@ import type { InboxItem } from "../store/store.ts";
 import type { StoreHandle } from "../store/use-store.ts";
 import { Avatar } from "./Avatar.tsx";
 import { EmptyState } from "./EmptyState.tsx";
-import { FieldNote, type Anchor } from "./FieldMenu.tsx";
+import { FieldNote, type Anchor, anchorOf, liveAnchor } from "./FieldMenu.tsx";
+import { placeBox } from "./select-menu.ts";
+import { usePlacement } from "./use-popover.ts";
 import {
   actedOn,
   focusAfter,
@@ -398,9 +400,9 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
               }}
               onDone={() => markDone([row])}
               onRead={() => markRead(row)}
-              onSnooze={() => {
+              onSnooze={(button) => {
                 setFocused(row.key);
-                setSnoozing({ item: row, anchor: anchorOfRow(row.key), choices: snoozeChoices() });
+                setSnoozing({ item: row, anchor: anchorOf(button), choices: snoozeChoices() });
               }}
               onMute={() => {
                 setFocused(row.key);
@@ -480,7 +482,8 @@ function InboxRow({
   onRange: () => void;
   onDone: () => void;
   onRead: () => void;
-  onSnooze: () => void;
+  /** Gets the button pressed, which the snooze menu opens from. */
+  onSnooze: (button: Element) => void;
   onMute: () => void;
 }) {
   const write = writeText(item);
@@ -591,7 +594,7 @@ function RowAction({
 }: {
   label: string;
   shortcut: ShortcutId;
-  onClick: () => void;
+  onClick: (button: Element) => void;
   children: ReactNode;
 }) {
   return (
@@ -605,7 +608,7 @@ function RowAction({
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => {
             e.stopPropagation();
-            onClick();
+            onClick(e.currentTarget);
           }}
           {...trigger}
         >
@@ -658,6 +661,7 @@ function SnoozeMenu({
 }) {
   const [active, setActive] = useState(0);
   const menu = useRef<HTMLDivElement | null>(null);
+  usePlacement(true, menu, (size, view) => placeBox(liveAnchor(anchor), size, view));
   useLayoutEffect(() => menu.current?.focus(), []);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     let handled = true;
@@ -681,7 +685,7 @@ function SnoozeMenu({
       aria-label="Snooze until"
       tabIndex={-1}
       aria-activedescendant={snoozeOptionId(active)}
-      style={{ position: "fixed", top: anchor.bottom + 4, left: anchor.left, right: "auto" }}
+      style={{ position: "fixed" }}
       onKeyDown={onKeyDown}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) onClose();

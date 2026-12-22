@@ -2,8 +2,10 @@
 //!
 //! ```json
 //! {"version":1,"order":{"updated_at":0,"ids":["pp_1"]},"projects":[{"id":"pp_1","name":"Backend",
-//!  "icon":"Cube","sources":[{"repo":"acme/api","label":null}],"updated_at":0}]}
+//!  "icon":"Cube","color":"blue","sources":[{"repo":"acme/api","label":null}],"updated_at":0}]}
 //! ```
+//!
+//! `color` is left out for a project that has none.
 //!
 //! Pretty-printed, projects sorted by id, so a change makes a small diff. Nothing else goes in
 //! it: no issue, no token, no login, no path.
@@ -76,6 +78,8 @@ struct RawProject {
     id: String,
     name: String,
     icon: String,
+    #[serde(default)]
+    color: Option<String>,
     sources: Vec<RawSource>,
     updated_at: i64,
     #[serde(default)]
@@ -115,6 +119,7 @@ fn project_of(raw: RawProject) -> Option<SyncedProject> {
         id: raw.id,
         name: raw.name,
         icon: raw.icon,
+        color: raw.color,
         sources,
         updated_at: raw.updated_at,
         deleted_at: raw.deleted_at,
@@ -207,6 +212,8 @@ struct OutProject<'a> {
     id: &'a str,
     name: &'a str,
     icon: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color: Option<&'a str>,
     sources: Vec<OutSource<'a>>,
     updated_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -231,6 +238,7 @@ pub(crate) fn render(doc: &Doc, skipped: &[Value]) -> String {
                     id: &p.id,
                     name: &p.name,
                     icon: &p.icon,
+                    color: p.color.as_deref(),
                     sources: p
                         .sources
                         .iter()
@@ -276,6 +284,7 @@ mod tests {
             id: id.to_string(),
             name: name.to_string(),
             icon: "Rocket".to_string(),
+            color: None,
             sources: vec![
                 ProjectSource {
                     repo: RepoRef::new("acme", "api"),

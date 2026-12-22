@@ -2,7 +2,7 @@
 
 Session summary: current milestone, what is in progress, next step. The official status lives in the GitHub issues; milestones live in the [roadmap](docs/roadmap/README.md). Whoever closes the session updates this file.
 
-Updated on 2026-12-20.
+Updated on 2026-12-21.
 
 ## Current milestone
 
@@ -12,7 +12,9 @@ Milestones 1 to 4 and 6 are done. Milestones 5, 7 to 10 and 12 are implemented a
 
 ## In progress
 
-`views` (PR open, release v0.2.0): every Keyline icon for projects and views, views keep Timeline and Split, Create view from a project's issues, the filters behind one icon with chips (issues and pull requests), the filter bar across both panes in Split and on Pull requests, and one view button whose menu also holds the priority icon style.
+`kuxyy/issue-properties-and-views` (not pushed), the owner's round of 2026-12-21: sign-out when GitHub refuses the refresh (#37), editing in place that asks before dropping text and can be undone, issue properties by key and as pills in a half-screen window, the filter bar with one pill, menus that open from their button (#44), colors for projects and views, a new project named after its repositories, and the curated icon picker (#57).
+
+`views` merged (release v0.2.0): every Keyline icon for projects and views, views keep Timeline and Split, Create view from a project's issues, the filters behind one icon with chips (issues and pull requests), the filter bar across both panes in Split and on Pull requests, and one view button whose menu also holds the priority icon style.
 
 `kuxyy/code-luminosity` (not pushed) gathers the owner's polish round of 2026-12-18: code in rich text above quieter prose (`text/prose`), depth from shadows (`shadow/control`, `shadow/primary`), quieter footer hints, Linux scroll pacing (from `kuxyy/scroll-feel`), narrow-window layouts and one view switch with Timeline and Split, Inbox select all and Shift ranges, issue-row pills like Linear's (PR number, Project, tooltips), and the Actions filter menu and bulk runs. An audit of the branch is being fixed on `kuxyy/audit-fixes-ui` and `kuxyy/audit-fixes-scroll`; then the owner looks in `tauri dev` and a PR opens.
 

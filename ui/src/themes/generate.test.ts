@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { hexToLch, lchToHex, type Lch } from "./color-space.ts";
-import { CHECK_ICON_BACKGROUNDS, CHECK_ICON_TOKENS, REQUIRED_PAIRS, contrast, validateTheme } from "./contrast.ts";
+import { CHECK_ICON_BACKGROUNDS, CHECK_ICON_TOKENS, HUE_BACKGROUNDS, HUE_TOKENS, REQUIRED_PAIRS, contrast, validateTheme } from "./contrast.ts";
 import { generateTheme, type ThemeInputs } from "./generate.ts";
 import presets from "./presets.json" with { type: "json" };
 import { BUILT_IN_THEMES, COLOR_TOKENS, DEFAULT_THEME, type ColorToken, type ThemeFile } from "./tokens.ts";
@@ -18,6 +18,7 @@ function failuresOf(theme: ThemeFile): string[] {
     if (ratio < min) failures.push(`${fg} ${color(fg)} on ${bg} ${color(bg)}: ${ratio.toFixed(2)}:1, needs ${min}:1`);
   };
   for (const token of CHECK_ICON_TOKENS) for (const { bg } of CHECK_ICON_BACKGROUNDS) atLeast(token, bg, 3);
+  for (const token of HUE_TOKENS) for (const bg of HUE_BACKGROUNDS) atLeast(token, bg, 3);
   atLeast("text/link", "bg/elevated", 4.5);
   atLeast("text/link", "bg/menu", 4.5);
   atLeast("danger", "bg/menu", 4.5);

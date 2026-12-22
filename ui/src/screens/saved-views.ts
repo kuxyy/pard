@@ -42,6 +42,8 @@ export interface SavedView {
   name: string;
   /** A Keyline icon name (`layers` when the view has none of its own). */
   icon: string;
+  /** A hue name, or `null` for none. */
+  color: string | null;
   project_id: string | null;
   pinned: boolean;
   layout: ViewLayout;

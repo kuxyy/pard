@@ -2,6 +2,7 @@
 //! and reorder them. The rules live in the engine; a refusal reaches the UI as a code to branch
 //! on and a message written for people.
 
+use engine::color_name::ColorName;
 use engine::icon_name::IconName;
 use engine::model::RepoRef;
 use engine::pard_projects::{PardProject, PardProjectDraft, PardProjectError, ProjectSource};
@@ -49,6 +50,8 @@ pub struct PardProjectView {
     pub name: String,
     /// The name of the Keyline drawing it wears (`box`, `rocket`).
     pub icon: String,
+    /// The name of its hue (`blue`), or none.
+    pub color: Option<String>,
     pub sources: Vec<PardProjectSourceView>,
 }
 
@@ -58,6 +61,7 @@ impl PardProjectView {
             id: project.id,
             name: project.name,
             icon: project.icon.as_str().to_string(),
+            color: project.color.map(|color| color.as_str().to_string()),
             sources: project
                 .sources
                 .into_iter()
@@ -74,6 +78,8 @@ pub struct PardProjectDraftView {
     pub name: String,
     /// The name of the Keyline drawing it wears (`box`, `rocket`).
     pub icon: String,
+    /// The name of its hue (`blue`), or none.
+    pub color: Option<String>,
     pub sources: Vec<PardProjectSourceView>,
 }
 
@@ -83,6 +89,7 @@ impl PardProjectDraftView {
             id: self.id,
             name: self.name,
             icon: IconName::project(&self.icon),
+            color: ColorName::read(self.color.as_deref()),
             sources: self
                 .sources
                 .into_iter()
@@ -146,6 +153,7 @@ mod tests {
             id: "pp_1".into(),
             name: "Backend".into(),
             icon: IconName::project("rocket"),
+            color: None,
             sources: vec![
                 ProjectSource {
                     repo: RepoRef::new("acme", "api"),
@@ -174,6 +182,7 @@ mod tests {
             id: Some("pp_1".into()),
             name: "Backend".into(),
             icon: "Bolt".into(),
+            color: None,
             sources: vec![PardProjectSourceView {
                 repo: "acme/api".into(),
                 label: Some("bug".into()),
@@ -185,6 +194,7 @@ mod tests {
                 id: Some("pp_1".into()),
                 name: "Backend".into(),
                 icon: IconName::project("zap"),
+                color: None,
                 sources: vec![ProjectSource {
                     repo: RepoRef::new("acme", "api"),
                     label: Some("bug".into()),

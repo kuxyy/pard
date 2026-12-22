@@ -68,7 +68,3 @@
 .view-menu-half.chosen {
   background: var(--bg-selected-rest);
 }
-
-.view-menu .menu.surface {
-  --surface-origin: top right;
-}

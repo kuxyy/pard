@@ -19,7 +19,7 @@ import type { Issue } from "../store/store.ts";
 
 const whole = (repo: string): ProjectSource => ({ repo, label: null });
 const label = (repo: string, name: string): ProjectSource => ({ repo, label: name });
-const project = (id: string, ...sources: ProjectSource[]): PardProject => ({ id, name: id.toUpperCase(), icon: "Cube", sources });
+const project = (id: string, ...sources: ProjectSource[]): PardProject => ({ id, name: id.toUpperCase(), icon: "Cube", color: null, sources });
 const inRepo = (number: number, repo: string, ...labels: string[]): Issue =>
   issue(number, { repo, labels: labels.map((name) => ({ name, color: "" })) });
 const numbers = (issues: readonly Issue[]) => issues.map((i) => i.number);

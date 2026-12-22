@@ -3,7 +3,7 @@ import { commands } from "../ipc/bindings.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
 import { ChevronIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
 import { isTyping } from "../shortcuts/go.ts";
-import { FilterMenu } from "./FilterMenu.tsx";
+import { FilterChips, FilterMenu } from "./FilterMenu.tsx";
 import { issueById, prByKey, prKey, type PullRequest, type Store } from "../store/store.ts";
 import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.tsx";
 import { menuAt } from "./context-menu.ts";
@@ -114,6 +114,8 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
   // Reviews), never showing a PR the list opened before the filters left it out.
   const filteredOut = loaded && prs.size > 0 && groups.length === 0;
   const openedElsewhere = open !== null && open !== openedHere;
+  // The open PR's text is in the editor: a filter must not take it away.
+  const [editingText, setEditingText] = useState(false);
   // Why there is no row to show, or null.
   const listEmpty =
     groups.length > 0 ? null : !loaded ? (
@@ -125,7 +127,7 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
     );
   // The right pane: the open PR, or the focused row while the list has the keys.
   const shownPr =
-    filteredOut && !openedElsewhere
+    filteredOut && !openedElsewhere && !editingText
       ? undefined
       : (openPr ?? (open === null && focusKey !== null ? prByKey(store, focusKey) : undefined));
   const reviewerChoices = useMemo(
@@ -224,6 +226,28 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
     e.preventDefault();
   };
 
+  const filterFields = [
+    {
+      id: "repo",
+      label: "Repository",
+      name: "Repository",
+      value: filters.repo,
+      any: "All repositories",
+      options: choices.repos.map((r) => ({ value: r, label: r })),
+      chip: filters.repo === null ? null : `Repository: ${filters.repo}`,
+    },
+    {
+      id: "label",
+      label: "Label",
+      name: "Label",
+      value: filters.label,
+      any: "All labels",
+      options: choices.labels.map((l) => ({ value: l, label: l })),
+      chip: filters.label === null ? null : `Label: ${filters.label}`,
+    },
+  ];
+  const setFilter = (id: string, value: string | null) => setFilters({ ...filters, [id === "repo" ? "repo" : "label"]: value });
+
   return (
     <div className={open === null ? "pr-screen" : "pr-screen has-open"}>
       <div className="filters pr-filters" role="search">
@@ -260,30 +284,12 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
             </button>
           ))}
         </div>
-        <FilterMenu
-          fields={[
-            {
-              id: "repo",
-              label: "Repository",
-              name: "Repository",
-              value: filters.repo,
-              any: "All repositories",
-              options: choices.repos.map((r) => ({ value: r, label: r })),
-              chip: filters.repo === null ? null : `Repository: ${filters.repo}`,
-            },
-            {
-              id: "label",
-              label: "Label",
-              name: "Label",
-              value: filters.label,
-              any: "All labels",
-              options: choices.labels.map((l) => ({ value: l, label: l })),
-              chip: filters.label === null ? null : `Label: ${filters.label}`,
-            },
-          ]}
-          onSet={(id, value) => setFilters({ ...filters, [id === "repo" ? "repo" : "label"]: value })}
-          onClear={() => setFilters({ ...filters, repo: null, label: null })}
-        />
+        <div className="filters-chips">
+          <FilterChips fields={filterFields} onSet={setFilter} />
+        </div>
+        <div className="filters-actions">
+          <FilterMenu fields={filterFields} onSet={setFilter} onClear={() => setFilters({ ...filters, repo: null, label: null })} />
+        </div>
       </div>
       <div className="pr-list">
         <div
@@ -381,6 +387,7 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
             reviewerChoices={reviewerChoices}
             addReviewer={openPr !== undefined && reviewerFor === shownPr.node_id}
             onAddingReviewer={reviewerAsked}
+            onEditingChange={setEditingText}
           />
         ) : (
           (listEmpty ?? <EmptyState title="No pull request selected" text="Choose one in the list to see it here." />)

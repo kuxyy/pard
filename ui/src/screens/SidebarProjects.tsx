@@ -259,7 +259,7 @@ export function SidebarProjects({
                         finishDrag();
                       }}
                     >
-                      <ProjectIcon icon={project.icon} />
+                      <ProjectIcon icon={project.icon} color={project.color} />
                       <span className="sidebar-label">{project.name}</span>
                       <SidebarChevron expanded={expanded} />
                     </button>
@@ -308,7 +308,7 @@ export function SidebarProjects({
                                 openViewMenu(view, e.currentTarget, null);
                               }}
                             >
-                              <SavedViewIcon icon={view.icon} />
+                              <SavedViewIcon icon={view.icon} color={view.color} />
                               <span className="sidebar-label">{view.name}</span>
                             </button>
                           )}

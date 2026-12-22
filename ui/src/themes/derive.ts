@@ -24,8 +24,10 @@
 //   syntax/*       the color of code in a code block (keyword, string, number, function, type), a family
 //                  hue moved in lightness until 4.5:1 on every surface code sits on (SYNTAX_BACKGROUNDS);
 //                  syntax/comment is text/muted, moved the same way
+//   hue/*          the color of a project's or a view's icon, a family hue moved in lightness only until
+//                  3:1 on every background an icon sits on (HUE_BACKGROUNDS)
 
-import { MUTED_BACKGROUNDS, PROSE_BACKGROUNDS, SYNTAX_BACKGROUNDS, contrast, isValidHex } from "./contrast.ts";
+import { HUE_BACKGROUNDS, MUTED_BACKGROUNDS, PROSE_BACKGROUNDS, SYNTAX_BACKGROUNDS, contrast, isValidHex } from "./contrast.ts";
 import { hexToLch, lchToHex, mixHex, nearestLightness, type Lch } from "./color-space.ts";
 import type { ColorToken, ThemeFile } from "./tokens.ts";
 
@@ -72,6 +74,28 @@ export function syntaxColors(backgrounds: readonly string[], muted: string): Rec
   return colors;
 }
 
+/** The hue of each icon color (and the lightness and chroma it starts from), as LCH. */
+const HUE_FAMILIES = {
+  "hue/red": [58, 68, 30],
+  "hue/orange": [68, 72, 57],
+  "hue/yellow": [80, 72, 88],
+  "hue/green": [66, 56, 140],
+  "hue/teal": [68, 40, 196],
+  "hue/blue": [62, 52, 268],
+  "hue/purple": [56, 62, 308],
+  "hue/pink": [66, 60, 352],
+} as const satisfies Record<string, Lch>;
+
+/** The icon colors for the backgrounds given (HUE_BACKGROUNDS): each at 3:1 on all of them, if any lightness is. */
+export function hueColors(backgrounds: readonly string[]): Record<string, string> {
+  const colors: Record<string, string> = {};
+  for (const [token, lch] of Object.entries(HUE_FAMILIES)) {
+    const found = nearestLightness(lch, (hex) => backgrounds.every((bg) => contrast(hex, bg) >= 3));
+    colors[token] = found ? found.hex : lchToHex(lch);
+  }
+  return colors;
+}
+
 interface Derivation {
   from: readonly ColorToken[];
   to: (sources: string[], kind: Kind) => string;
@@ -99,6 +123,12 @@ const DERIVATIONS = {
         from: [...SYNTAX_BACKGROUNDS, "text/muted"],
         to: (sources: string[]) => syntaxColors(sources.slice(0, -1), sources.at(-1) as string)[token] as string,
       },
+    ]),
+  ),
+  ...Object.fromEntries(
+    Object.keys(HUE_FAMILIES).map((token) => [
+      token,
+      { from: [...HUE_BACKGROUNDS], to: (sources: string[]) => hueColors(sources)[token] as string },
     ]),
   ),
 } satisfies Partial<Record<ColorToken, Derivation>>;

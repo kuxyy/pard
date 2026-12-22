@@ -44,13 +44,11 @@ test("the defaults, the featured icons and the first twelve names are all in the
   assert.equal(iconName("git-branch"), "git-branch");
 });
 
-test("the picker's order is the featured icons, then every other once, by name", () => {
+test("the picker's order is the featured icons, then every other once", () => {
   const ordered = orderedNames(all);
   assert.equal(ordered.length, Object.keys(all).length);
   assert.equal(new Set(ordered).size, ordered.length);
   assert.deepEqual(ordered.slice(0, FEATURED_ICONS.length), FEATURED_ICONS);
-  const rest = ordered.slice(FEATURED_ICONS.length);
-  assert.deepEqual(rest, [...rest].sort());
 });
 
 test("a search puts the exact name first, then names that start with it, then words, then the rest", () => {

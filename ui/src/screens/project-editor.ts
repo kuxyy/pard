@@ -21,6 +21,10 @@ export interface Draft {
   name: string;
   /** A Keyline icon name. */
   icon: string;
+  /** A hue name, or `null` for none. */
+  color: string | null;
+  /** Whether the name is the user's: until then it follows the checked repositories. */
+  named: boolean;
   /** One line per repository, in order: the chosen ones, then those only the project still holds. */
   repos: readonly string[];
   /** The lines of `repos` that Sources no longer has: they can only be removed. */
@@ -32,7 +36,7 @@ const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCas
 
 /** The draft to start from: empty for a new project, what `project` holds for an edit. */
 export function startDraft(project: PardProject | null, chosen: readonly string[]): Draft {
-  if (project === null) return { name: "", icon: PROJECT_DEFAULT_ICON, repos: chosen, unchosen: [], picks: {} };
+  if (project === null) return { name: "", named: false, icon: PROJECT_DEFAULT_ICON, color: null, repos: chosen, unchosen: [], picks: {} };
   const picks: Record<string, readonly string[] | null> = {};
   for (const source of project.sources) {
     // A chosen repository takes the spelling of Sources, which is what its line shows.
@@ -42,15 +46,35 @@ export function startDraft(project: PardProject | null, chosen: readonly string[
     else picks[repo] = [...(before ?? []), source.label];
   }
   const unchosen = Object.keys(picks).filter((repo) => !chosen.some((c) => same(c, repo)));
-  return { name: project.name, icon: iconName(project.icon), repos: [...chosen, ...unchosen], unchosen, picks };
+  return { name: project.name, named: true, icon: iconName(project.icon), color: project.color, repos: [...chosen, ...unchosen], unchosen, picks };
+}
+
+/** The name the checked repositories (`owner/name`) suggest: theirs without the owner, joined. */
+export function suggestedName(repos: readonly string[]): string {
+  const names = new Map<string, string>();
+  for (const repo of repos) {
+    const name = repo.slice(repo.indexOf("/") + 1);
+    if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+  }
+  let joined = "";
+  for (const name of names.values()) {
+    const next = joined === "" ? name : `${joined} - ${name}`;
+    if (next.length <= NAME_MAX) joined = next;
+  }
+  // Not one fits whole: the first is cut.
+  return joined || ([...names.values()][0] ?? "").slice(0, NAME_MAX);
 }
 
 export function setName(draft: Draft, name: string): Draft {
-  return { ...draft, name: name.slice(0, NAME_MAX) };
+  return { ...draft, name: name.slice(0, NAME_MAX), named: name.trim() !== "" };
 }
 
 export function setIcon(draft: Draft, icon: string): Draft {
   return { ...draft, icon };
+}
+
+export function setColor(draft: Draft, color: string | null): Draft {
+  return { ...draft, color };
 }
 
 /** Checks a repository (all of it), or unchecks it. An unchosen one only leaves, with its line. */
@@ -64,7 +88,9 @@ export function toggleRepo(draft: Draft, repo: string): Draft {
       picks: rest,
     };
   }
-  return { ...draft, picks: before === undefined ? { ...draft.picks, [repo]: null } : rest };
+  const picks = before === undefined ? { ...draft.picks, [repo]: null } : rest;
+  if (draft.named) return { ...draft, picks };
+  return { ...draft, picks, name: suggestedName(draft.repos.filter((r) => picks[r] !== undefined)) };
 }
 
 /** "All issues" or "Only some labels" for a checked repository; the other mode drops the labels. */
@@ -105,12 +131,12 @@ export function labelsMissing(draft: Draft): string[] {
 
 /** What `save_pard_project` takes; `id` is `null` for a new project. */
 export function draftView(draft: Draft, id: string | null): PardProjectDraftView_Serialize {
-  return { id, name: draft.name.trim(), icon: draft.icon, sources: draftSources(draft) };
+  return { id, name: draft.name.trim(), icon: draft.icon, color: draft.color, sources: draftSources(draft) };
 }
 
 function shape(draft: Draft): string {
   const picks = draft.repos.flatMap((repo) => (draft.picks[repo] === undefined ? [] : [[repo, draft.picks[repo]]]));
-  return JSON.stringify([draft.name, draft.icon, draft.repos, picks]);
+  return JSON.stringify([draft.name, draft.icon, draft.color, draft.repos, picks]);
 }
 
 /** Whether leaving would lose something: the draft differs from where it `start`ed. */
@@ -120,7 +146,7 @@ export function isDirty(draft: Draft, start: Draft): boolean {
 
 /** How many issues the project would hold as it stands in the draft. */
 export function draftCount(issues: readonly Issue[], draft: Draft): number {
-  return projectIssues(issues, { id: "", name: draft.name, icon: draft.icon, sources: draftSources(draft) }).length;
+  return projectIssues(issues, { id: "", name: draft.name, icon: draft.icon, color: draft.color, sources: draftSources(draft) }).length;
 }
 
 export function showSearch(repos: readonly string[]): boolean {

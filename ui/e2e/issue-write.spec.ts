@@ -120,6 +120,7 @@ test("Esc leaves the editor at once when nothing changed, and asks first when it
   await expect(detail(page)).toBeVisible();
 
   await page.keyboard.press("e");
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("Another title");
   await page.keyboard.press("Escape");
   const ask = page.getByRole("alertdialog", { name: "Discard your changes?" });
@@ -147,6 +148,7 @@ test("an edit GitHub refuses goes back to GitHub's text and says why", async ({ 
   await focusRow(page, 1);
   await page.keyboard.press("Enter");
   await page.keyboard.press("e");
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("Renamed");
   await page.keyboard.press("Control+Enter");
   await expect(detail(page).getByRole("heading", { level: 1 })).toHaveText("Renamed");

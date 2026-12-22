@@ -1,6 +1,7 @@
 //! Saved views and sidebar preferences over IPC.
 
 use engine::SidebarPreferences;
+use engine::color_name::ColorName;
 use engine::icon_name::IconName;
 use engine::saved_views::{SavedView, SavedViewDraft, SavedViewError, ViewFilters, ViewLayout};
 use serde::{Deserialize, Serialize};
@@ -81,6 +82,8 @@ pub struct SavedViewView {
     pub name: String,
     /// The name of the Keyline drawing it wears (`layers`, `rocket`).
     pub icon: String,
+    /// The name of its hue (`blue`), or none.
+    pub color: Option<String>,
     pub project_id: Option<String>,
     pub pinned: bool,
     pub layout: ViewLayoutView,
@@ -93,6 +96,7 @@ impl SavedViewView {
             id: view.id,
             name: view.name,
             icon: view.icon.as_str().to_string(),
+            color: view.color.map(|color| color.as_str().to_string()),
             project_id: view.project_id,
             pinned: view.pinned,
             layout: ViewLayoutView::from_engine(view.layout),
@@ -107,6 +111,8 @@ pub struct SavedViewDraftView {
     pub id: Option<String>,
     pub name: String,
     pub icon: String,
+    /// The name of its hue (`blue`), or none.
+    pub color: Option<String>,
     pub project_id: Option<String>,
     pub pinned: bool,
     pub layout: ViewLayoutView,
@@ -119,6 +125,7 @@ impl SavedViewDraftView {
             id: self.id,
             name: self.name,
             icon: IconName::view(&self.icon),
+            color: ColorName::read(self.color.as_deref()),
             project_id: self.project_id,
             pinned: self.pinned,
             layout: self.layout.into_engine(),
@@ -228,6 +235,7 @@ mod tests {
             id: "sv_1".into(),
             name: "Urgent bugs".into(),
             icon: IconName::view("rocket"),
+            color: None,
             project_id: Some("pp_1".into()),
             pinned: true,
             layout: ViewLayout::Timeline,
@@ -250,6 +258,7 @@ mod tests {
             id: Some(ipc.id),
             name: ipc.name,
             icon: ipc.icon,
+            color: ipc.color,
             project_id: ipc.project_id,
             pinned: ipc.pinned,
             layout: ipc.layout,

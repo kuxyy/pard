@@ -187,7 +187,7 @@ test("the list enters and leaves with the surface motion", async ({ page }) => {
   await labelFilter(page).focus();
   await page.keyboard.press("Enter");
   await expect.poll(() => recordedMotion(page)).toEqual(["open opacity 0 to 1", "open scale 0.98 to none"]);
-  await expect(menu(page)).toHaveCSS("transform-origin", "0px 0px");
+  await expect(menu(page)).toHaveCSS("transform-origin", "119px 0px");
   await expect(menu(page)).toHaveCSS("border-radius", "12px");
 
   await settled(menu(page));

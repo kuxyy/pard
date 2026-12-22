@@ -48,6 +48,7 @@ const LAYOUTS: readonly { value: ViewLayout; label: string }[] = [
 export function ViewEditor({ seed, projects, repos, store, onSaved, onClose }: Props) {
   const [name, setName] = useState(seed.view?.name ?? "");
   const [icon, setIcon] = useState(seed.icon);
+  const [color, setColor] = useState(seed.color);
   const [projectId, setProjectId] = useState<string | null>(seed.projectId);
   const [pinned, setPinned] = useState(seed.pinned);
   const [layout, setLayout] = useState<ViewLayout>(seed.layout);
@@ -95,6 +96,7 @@ export function ViewEditor({ seed, projects, repos, store, onSaved, onClose }: P
       id: seed.view?.id ?? null,
       name: trimmed,
       icon,
+      color,
       project_id: projectId,
       pinned,
       layout,
@@ -110,6 +112,7 @@ export function ViewEditor({ seed, projects, repos, store, onSaved, onClose }: P
             id,
             name: trimmed,
             icon,
+            color,
             project_id: projectId,
             pinned,
             layout,
@@ -150,7 +153,7 @@ export function ViewEditor({ seed, projects, repos, store, onSaved, onClose }: P
             Name
           </span>
           <div className="view-editor-name">
-            <IconPicker icon={icon} fallback={VIEW_DEFAULT_ICON} label="View icon" onPick={setIcon} />
+            <IconPicker icon={icon} fallback={VIEW_DEFAULT_ICON} label="View icon" onPick={setIcon} color={color} onColor={setColor} />
             <input
               ref={nameRef}
               type="text"

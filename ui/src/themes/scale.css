@@ -171,5 +171,6 @@
   --size-context-menu: 190px; /* width of a row's context menu */
   --size-palette-input: 40px; /* the command palette's search row */
   --size-palette-option: 46px; /* a command palette option */
+  --size-picker-heading: 24px; /* a heading row in the icon picker */
   --layout-panel-inset: 12px;
 }

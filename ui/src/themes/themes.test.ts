@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 
 import { BUILT_IN_THEMES, COLOR_TOKENS, SHADOW_TOKENS, SHADOWS, applyTheme, cssVar, type ThemeFile } from "./tokens.ts";
-import { CHECK_ICON_BACKGROUNDS, CHECK_ICON_TOKENS, MUTED_BACKGROUNDS, PROSE_BACKGROUNDS, contrast, validateTheme } from "./contrast.ts";
+import { CHECK_ICON_BACKGROUNDS, CHECK_ICON_TOKENS, HUE_BACKGROUNDS, HUE_TOKENS, MUTED_BACKGROUNDS, PROSE_BACKGROUNDS, contrast, validateTheme } from "./contrast.ts";
 import { DERIVATION_SOURCES, DERIVED_TOKENS, deriveMissingTokens } from "./derive.ts";
 import { applyAppearance, applyLiveThemePreview } from "./appearance.ts";
 
@@ -126,6 +126,19 @@ for (const theme of BUILT_IN_THEMES) {
               `${way} ${token} in ${file}, keeping its hue (Pard files are generated: fix generate.ts).`,
           );
         }
+      }
+    }
+    assert.deepEqual(failures, []);
+  });
+}
+
+for (const theme of BUILT_IN_THEMES) {
+  test(`${theme.name} icon hues reach 3:1 on every background an icon sits on`, () => {
+    const failures: string[] = [];
+    for (const token of HUE_TOKENS) {
+      for (const bg of HUE_BACKGROUNDS) {
+        const ratio = contrast(theme.colors[token] ?? "", theme.colors[bg] ?? "");
+        if (ratio < 3) failures.push(`${token} on ${bg}: ${ratio.toFixed(2)}:1, needs 3:1. Write the value derive.ts gives.`);
       }
     }
     assert.deepEqual(failures, []);

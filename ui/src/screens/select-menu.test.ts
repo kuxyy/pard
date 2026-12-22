@@ -33,8 +33,8 @@ test("the arrows wrap at both ends", () => {
 test("the menu opens under the trigger, above it without room, and stays in the window", () => {
   const view = { width: 800, height: 600 };
   const size = { width: 200, height: 264 };
-  assert.deepEqual(placeBox({ left: 100, top: 40, bottom: 72 }, size, view), { top: 76, left: 100 });
-  assert.deepEqual(placeBox({ left: 100, top: 500, bottom: 532 }, size, view), { top: 232, left: 100 });
-  assert.deepEqual(placeBox({ left: 700, top: 40, bottom: 72 }, size, view), { top: 76, left: 592 });
-  assert.deepEqual(placeBox({ left: -20, top: 100, bottom: 132 }, size, { width: 800, height: 300 }), { top: 8, left: 8 });
+  assert.deepEqual(placeBox({ left: 100, top: 40, bottom: 72 }, size, view), { top: 76, left: 100, origin: "0px top" });
+  assert.deepEqual(placeBox({ left: 100, top: 500, bottom: 532 }, size, view), { top: 232, left: 100, origin: "0px bottom" });
+  assert.deepEqual(placeBox({ left: 700, top: 40, bottom: 72 }, size, view), { top: 76, left: 592, origin: "108px top" });
+  assert.deepEqual(placeBox({ left: -20, top: 100, bottom: 132 }, size, { width: 800, height: 300 }), { top: 28, left: 8, origin: "0px top" });
 });
