@@ -10,6 +10,7 @@ import { noUiNetwork } from "./eslint/no-ui-network.js";
 import { placeholderKeys } from "./eslint/placeholder-keys.js";
 import { keyChip } from "./eslint/key-chip.js";
 import { scrollbarStyles } from "./eslint/scrollbar-styles.js";
+import { surfaceOrigin } from "./eslint/surface-origin.js";
 import { oneShell } from "./eslint/one-shell.js";
 import { shortcutsModule } from "./eslint/shortcuts-module.js";
 import { shortcutInTooltip } from "./eslint/shortcut-in-tooltip.js";
@@ -36,6 +37,7 @@ const pard = {
     "placeholder-keys": placeholderKeys,
     "key-chip": keyChip,
     "scrollbar-styles": scrollbarStyles,
+    "surface-origin": surfaceOrigin,
     "one-shell": oneShell,
     "shortcuts-module": shortcutsModule,
     "shortcut-in-tooltip": shortcutInTooltip,
@@ -117,6 +119,11 @@ export default tseslint.config(
     files: ["**/*.css"],
     ignores: ["src/base.css"],
     rules: { "pard/scrollbar-styles": "error" },
+  },
+  // Design rule: a menu grows from its button, placed by positioning code (docs/design.md › Surface).
+  {
+    files: ["**/*.css"],
+    rules: { "pard/surface-origin": "error" },
   },
   // Design rule: type, corners, elevation, motion, sizes and monospace only through
   // src/themes/scale.css and the utilities of src/base.css, in CSS and in inline styles.

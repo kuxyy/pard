@@ -15,14 +15,17 @@ export const ICON_STROKE = 2;
 
 interface BaseProps extends IconProps {
   drawing: Drawing;
+  /** The CSS color it is drawn in, in place of the text's. */
+  color?: string | undefined;
   /** More shapes, for the few drawings that are not only paths. */
   children?: ReactNode;
 }
 
-export function Icon({ drawing, size = 14, className, children }: BaseProps) {
+export function Icon({ drawing, color, size = 14, className, children }: BaseProps) {
   return (
     <svg
       {...(className === undefined ? {} : { className })}
+      {...(color === undefined ? {} : { style: { color } })}
       width={size}
       height={size}
       viewBox="0 0 24 24"

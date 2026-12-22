@@ -31,6 +31,7 @@ import { useProjectCopy } from "./screens/use-project-copy.ts";
 import { useStore } from "./store/use-store.ts";
 import { followKey, issueById, issueByKey, issueKey } from "./store/store.ts";
 import { PullRequests } from "./screens/PullRequests.tsx";
+import { leaveGuards } from "./screens/leave-guard.ts";
 import { GO_TIMEOUT_MS, goKey, isTyping, type Jump } from "./shortcuts/go.ts";
 import { pressed } from "./shortcuts/registry.ts";
 import { viewOfJump, type ViewId } from "./screens/ViewSwitcher.tsx";
@@ -153,7 +154,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
 
   // The issue open in the detail, by key; `null` shows the list.
   const [openKey, setOpenKey] = useState<string | null>(null);
-  const closeIssue = useCallback(() => setOpenKey(null), []);
+  const closeIssue = useCallback(() => leaveGuards.leave(() => setOpenKey(null)), []);
   // An open issue a `changed` patch removed from the store: back to the list. A new issue GitHub
   // confirmed stays open under its real key.
   if (openKey !== null && store.loaded) {
@@ -178,7 +179,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     [store.store.issues, pardProjects, chosenRepos],
   );
   // An issue opened from a link, the Inbox or a pull request may be outside the open scope.
-  const openIssueInScope = useCallback(
+  const showIssueInScope = useCallback(
     (key: string) => {
       const issue = issueByKey(store.store, key);
       if (issue !== undefined) {
@@ -192,6 +193,13 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     },
     [store.store, scope, pardProjects, chosenRepos],
   );
+  const openIssueInScope = useCallback(
+    (key: string) => {
+      if (key === openKey) showIssueInScope(key);
+      else leaveGuards.leave(() => showIssueInScope(key));
+    },
+    [openKey, showIssueInScope],
+  );
 
   // The pull requests screen (`G P`) and the PR open in its detail, by key.
   const [prs, setPrs] = useState(false);
@@ -200,7 +208,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   const [prChecks, setPrChecks] = useState(false);
   // The run an Inbox alert opened on the Actions screen; a new object each time it is opened.
   const [runFocus, setRunFocus] = useState<RunFocus | null>(null);
-  const closePr = useCallback(() => setOpenPr(null), []);
+  const closePr = useCallback(() => leaveGuards.leave(() => setOpenPr(null)), []);
   const [viewer, setViewer] = useState<string | null>(null);
   const signedIn = screen.name === "main" || screen.name === "sources";
   useEffect(() => {
@@ -212,18 +220,22 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     };
   }, [signedIn]);
   const openPrFromIssue = useCallback((key: string, checks = false) => {
-    setPrs(true);
-    setPrChecks(checks);
-    setOpenPr(key);
+    leaveGuards.leave(() => {
+      setPrs(true);
+      setPrChecks(checks);
+      setOpenPr(key);
+    });
   }, []);
   const openIssueFromPr = useCallback(
     (nodeId: string) => {
       const issue = issueById(store.store, nodeId);
       if (issue === undefined) return;
-      setPrs(false);
-      openIssueInScope(issueKey(issue));
+      leaveGuards.leave(() => {
+        setPrs(false);
+        showIssueInScope(issueKey(issue));
+      });
     },
-    [store.store, openIssueInScope],
+    [store.store, showIssueInScope],
   );
 
   // G followed by a letter jumps between screens (src/shortcuts/go.ts).
@@ -241,7 +253,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   // A dialog or a menu of the main screen holds the keys.
   const [busy, setBusy] = useState(false);
   const unread = useMemo(() => unreadCount(store.store), [store.store]);
-  const jump = (to: Jump) => {
+  const jump = (to: Jump) => leaveGuards.leave(() => show(to));
+  const show = (to: Jump) => {
     if (screen.name !== "main" && screen.name !== "sources" && screen.name !== "actions") return;
     setReleaseFocus(null);
     setRunFocus(null);
@@ -280,13 +293,13 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     }
   };
   // A Project entry or "All issues": its issues, in the view that was on.
-  const openScopeIssues = (next: Scope) => {
+  const openScopeIssues = (next: Scope) => leaveGuards.leave(() => {
     setActiveViewId(null);
     setPickedScope(next);
     if (next.kind === "project") sidebarPrefs.ensureProjectExpanded(next.id);
     jump(view === "list" ? "issues" : view);
-  };
-  const openSavedView = (savedView: SavedView) => {
+  });
+  const openSavedView = (savedView: SavedView) => leaveGuards.leave(() => {
     const target = viewScope(savedView, pardProjects);
     setPickedScope(target);
     setActiveViewId(savedView.id);
@@ -294,17 +307,17 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     if (savedView.project_id !== null) sidebarPrefs.ensureProjectExpanded(savedView.project_id);
     const opens = viewOfLayout(savedView.layout);
     jump(opens === "list" ? "issues" : opens);
-  };
+  });
   const openSavedViewById = (id: string) => {
     const found = savedViews.find((v) => v.id === id);
     if (found) openSavedView(found);
   };
-  const openNewIssueFromShell = () => {
+  const openNewIssueFromShell = () => leaveGuards.leave(() => {
     if (screen.name !== "main" || inbox || prs || viewsOpen || releasesOpen) {
       jump(view === "list" ? "issues" : view);
     }
     setCreateNonce((n) => n + 1);
-  };
+  });
 
   // Pard projects (ADR-0013): the editor, the delete question and the order live in one hook.
   const projects = useProjects({
@@ -344,7 +357,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
 
   useRefreshKey(screen.name === "main" || screen.name === "sources" || screen.name === "actions");
 
-  const signOut = async () => {
+  const signOut = () => leaveGuards.leave(() => void leaveAccount());
+  const leaveAccount = async () => {
     await commands.signOut().catch(() => {});
     setPalette(false);
     setAttempt((n) => n + 1);
@@ -363,7 +377,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
 
   const current = activePage({ screen: screen.name, inbox, prs, viewsOpen, releasesOpen });
   // Commands, from the sidebar: the palette of this page, or the issue list's when it has none.
-  const openCommands = () => {
+  const openCommands = () => leaveGuards.leave(() => {
     if (screen.name === "sources") {
       setSourcePalette(true);
       return;
@@ -375,7 +389,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     jump("issues");
     // Once the list is up and has the keys, so closing the palette gives them back to it.
     requestAnimationFrame(() => setPalette(true));
-  };
+  });
   const shell = (page: ReactNode) => (
     <>
     <AppShell
@@ -555,8 +569,12 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
                 open={openPr}
                 focusChecks={prChecks}
                 onOpen={(key) => {
-                  setPrChecks(false);
-                  setOpenPr(key);
+                  const open = () => {
+                    setPrChecks(false);
+                    setOpenPr(key);
+                  };
+                  if (key === openPr) open();
+                  else leaveGuards.leave(open);
                 }}
                 onClose={closePr}
                 onOpenIssue={openIssueFromPr}

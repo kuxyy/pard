@@ -122,7 +122,7 @@ test("a new project is made by keyboard alone, and what Save sends is exactly wh
   await page.keyboard.press("Control+Enter");
 
   await expect.poll(() => saveCalls(page)).toEqual([
-    { draft: { id: null, name: "Backend", icon: "rocket", sources: [{ repo: "acme/api", label: null }] } },
+    { draft: { id: null, name: "Backend", icon: "rocket", color: null, sources: [{ repo: "acme/api", label: null }] } },
   ]);
   // Saving a new project opens it.
   await expect(editor(page)).toHaveCount(0);
@@ -159,7 +159,7 @@ test("a label source is made end to end, and the list then shows only those issu
   await dialog.getByRole("button", { name: "Save" }).click();
 
   await expect.poll(() => saveCalls(page)).toEqual([
-    { draft: { id: null, name: "Crashes", icon: "box", sources: [{ repo: "acme/web", label: "bug" }] } },
+    { draft: { id: null, name: "Crashes", icon: "box", color: null, sources: [{ repo: "acme/web", label: "bug" }] } },
   ]);
   await expect(title(page)).toHaveText("Crashes");
   await expect.poll(() => shown(page)).toEqual(["acme/web#4"]);
@@ -183,6 +183,7 @@ test("editing keeps the project's id, shows what it holds and sends the new draf
         id: "pp_1",
         name: "Core",
         icon: "rocket",
+        color: null,
         sources: [
           { repo: "acme/api", label: null },
           { repo: "acme/docs", label: null },
@@ -411,7 +412,7 @@ test("a project held by a repository that is no longer chosen shows checked, not
   await expect(dialog.getByText("old/gone")).toHaveCount(0);
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => saveCalls(page)).toEqual([
-    { draft: { id: "pp_1", name: "Legacy", icon: "box", sources: [{ repo: "acme/api", label: null }] } },
+    { draft: { id: "pp_1", name: "Legacy", icon: "box", color: null, sources: [{ repo: "acme/api", label: null }] } },
   ]);
 });
 

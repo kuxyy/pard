@@ -26,6 +26,7 @@ export interface ViewStore {
 export interface ViewEditorSeed {
   view: SavedView | null;
   icon: string;
+  color: string | null;
   projectId: string | null;
   pinned: boolean;
   layout: ViewLayout;
@@ -56,6 +57,7 @@ export function useViews({
     setEditor({
       view: null,
       icon: seed?.icon ?? VIEW_DEFAULT_ICON,
+      color: seed?.color ?? null,
       projectId: seed?.projectId ?? null,
       pinned: seed?.pinned ?? (seed?.projectId != null),
       layout: seed?.layout ?? "List",
@@ -70,6 +72,7 @@ export function useViews({
     setEditor({
       view,
       icon: view.icon,
+      color: view.color,
       projectId: view.project_id,
       pinned: view.pinned,
       layout: view.layout,
@@ -123,6 +126,7 @@ export function useViews({
         id: view.id,
         name: view.name,
         icon: view.icon,
+        color: view.color,
         project_id: view.project_id,
         pinned: view.pinned,
         layout,

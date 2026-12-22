@@ -47,6 +47,32 @@ export const SYNTAX_FOREGROUNDS = [
   "syntax/comment",
 ] as const satisfies readonly ColorToken[];
 
+/**
+ * The colors a project or a view draws its icon in (ADR-0009). An icon is not text, so 3:1
+ * (WCAG 1.4.11) on every background an icon sits on. Built-in and generated themes only (a test),
+ * as for CHECK_ICON_TOKENS: an imported theme is never refused over a color its author did not write.
+ */
+export const HUE_TOKENS = [
+  "hue/red",
+  "hue/orange",
+  "hue/yellow",
+  "hue/green",
+  "hue/teal",
+  "hue/blue",
+  "hue/purple",
+  "hue/pink",
+] as const satisfies readonly ColorToken[];
+export const HUE_BACKGROUNDS = [
+  "bg/app",
+  "bg/panel",
+  "bg/menu",
+  "bg/hover",
+  "bg/active",
+  "bg/hover-menu",
+  "bg/selected",
+  "bg/selected-rest",
+] as const satisfies readonly ColorToken[];
+
 export const REQUIRED_PAIRS: readonly Pair[] = [
   { fg: "text/primary", bg: "bg/app", min: 4.5, use: "main text" },
   { fg: "text/primary", bg: "bg/elevated", min: 4.5, use: "main text in menus" },

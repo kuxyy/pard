@@ -1,4 +1,4 @@
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, undo } from "@codemirror/commands";
 import { type EditorState, type Extension, Prec, Transaction } from "@codemirror/state";
 import { EditorView, keymap, placeholder as placeholderText, type ViewUpdate } from "@codemirror/view";
 import { type CSSProperties, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
@@ -13,6 +13,8 @@ import { openMarkdown, readMarkdown } from "./source.ts";
 export interface MarkdownEditorHandle {
   /** Focus the editor, the cursor at `position` (a place in the text, or its `"end"`). */
   focus: (position?: number | "end") => void;
+  /** Focus it and take its last change back. */
+  undo: () => void;
 }
 
 interface Props {
@@ -123,6 +125,12 @@ export function MarkdownEditor({
       const at = position === "end" ? editor.state.doc.length : Math.min(position, editor.state.doc.length);
       editor.dispatch({ selection: { anchor: at }, scrollIntoView: true });
       editor.focus();
+    },
+    undo() {
+      const editor = view.current;
+      if (editor === null) return;
+      editor.focus();
+      undo(editor);
     },
   }));
 

@@ -108,6 +108,7 @@ Full-text search with FTS5 over titles, bodies, comments and documents.
 - `draft` (text being edited for an issue, comment, release or document, with the source `sha`). Each new release draft has its own key from the first letter. When GitHub confirms a send, the text goes, unless more was typed since: that stays, under the release's real id
 - `source` (chosen repositories)
 - `pard_project`, `pard_project_source` and `pard_project_order` ([ADR-0013](adr/0013-pard-projects-group-issues.md)): each project has its own `updated_at`, a deleted one stays with `deleted_at` so a later sync can tell, and the order has its own date
+- `pard_project` and `saved_view` each keep an optional `color`, a palette name the engine only shape-checks; `projects.json` carries it only when set
 - `saved_view` (named filter/layout presets per project or All issues, with `pinned` state for the sidebar; deleting a project detaches and unpins its views)
 - `project_sync` (one row while sync is on: the private repository, the file's text, `sha` and `ETag` as last read or written, when the projects last matched it, and the reason it stopped)
 - `preference` (intervals, sidebar layout preferences, active theme, fonts, priority icon style)
@@ -162,7 +163,8 @@ The parts of milestones 1 to 10 and 12 a newcomer asks about first. Details live
   - `github`: `trait Github` with `RealGithub` (OAuth device flow, REST and GraphQL, `NoAnswer` classification, rate-limit header tracking) and `FakeGithub` (in-memory deterministic test double with cost accounting).
 - **`ui` (React 19, TypeScript 6.0, Vite):**
   - `store/`: pure in-memory store (`loadStore`, `applyFetched`, selectors), serialized fetch queue, and optimistic previews (`edit`) protected against older in-flight fetches ([ADR-0006](adr/0006-ui-reads-from-memory.md)).
-  - `screens/`: each screen is a component and a pure module beside it (`IssueList.tsx` and `issue-list.ts`): the rules and words are in the pure one, tested without a browser. List and board share filters and selection.
+  - `screens/`: each screen is a component and a pure module beside it (`IssueList.tsx` and `issue-list.ts`): the rules and words are in the pure one, tested without a browser. List and board share filters and selection. A menu, popover or drop-down a button opens is placed by the pure `placeBox` (`select-menu.ts`) through one hook, `usePlacement` (`use-popover.ts`); CSS never sets its origin.
+  - `screens/leave-guard.ts`: text edited in place registers here while open, and every way out of a page (the navigation functions of `App.tsx`) goes through `leaveGuards.leave`, so it asks before dropping typed text. `editor/text-history.ts` is the title's undo history.
   - `screens/DialogShell.tsx`: the frame of every dialog. It owns `Esc`, `Tab` and giving the focus back. While one is open, `App.tsx` passes one `keysOff` to every page.
   - `screens/command-palette.ts`: the commands. Where a page can go is one required object, so a page that forgets a destination does not compile.
   - `screens/scope.ts`: the scope of navigation: All issues, one project, or Not in a project. The picked scope lives in `App.tsx`; an issue opened from outside it (Inbox, pull request, linked issue) moves to a scope that shows it.

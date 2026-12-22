@@ -1,0 +1,39 @@
+/*
+ * The color swatches at the top of the icon picker (docs/design.md › Icons): round dots, the
+ * chosen one inside a ring.
+ */
+.color-swatches {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px;
+}
+
+.color-swatch {
+  display: grid;
+  flex: none;
+  place-items: center;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: var(--radius-full);
+  background: transparent;
+  cursor: pointer;
+}
+
+.color-swatch[aria-checked="true"] {
+  border-color: var(--text-primary);
+}
+
+.color-swatch-dot {
+  box-sizing: border-box;
+  width: var(--size-icon);
+  height: var(--size-icon);
+  border-radius: var(--radius-full);
+}
+
+.color-swatch-dot.none {
+  border: 1.5px solid var(--text-muted);
+}

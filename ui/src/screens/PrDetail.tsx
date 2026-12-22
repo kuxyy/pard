@@ -54,7 +54,7 @@ import {
   type WriteItem,
 } from "./pr-detail.ts";
 import { formatStepDuration } from "./relative-time.ts";
-import { placeBox } from "./select-menu.ts";
+import { usePanelPlacement } from "./use-popover.ts";
 import { usePresence } from "./use-presence.ts";
 import { RichText } from "./RichText.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -139,19 +139,22 @@ export function PrDetail({
     changed: (title, edited) => title !== pr.title || edited !== body,
     onSave: (title, edited) => {
       setEditing(false);
-      main.current?.focus();
       const changed = { title: title !== pr.title ? title : null, body: edited !== body ? edited : null };
       if (changed.title === null && changed.body === null) return;
       setProblem(null);
       commands.editPr(pr.node_id, changed.title, changed.body).then(refresh, (e: unknown) => setProblem(problemText(e)));
     },
-    onCancel: () => {
-      setEditing(false);
-      main.current?.focus();
-    },
+    onCancel: () => setEditing(false),
     at: editAt,
   });
   const main = useRef<HTMLDivElement>(null);
+  // Out of the editor, the keys go back to the page, unless something else was clicked.
+  const wasEditing = useRef(editing);
+  useLayoutEffect(() => {
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    if (wasEditing.current && !editing && lost) main.current?.focus();
+    wasEditing.current = editing;
+  }, [editing]);
   const checksSection = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<Tab>("overview");
   const [box, setBoxState] = useState<"comment" | "review" | null>(null);
@@ -266,8 +269,7 @@ export function PrDetail({
       hidePopover();
       return;
     }
-    const anchor = trigger.current?.getBoundingClientRect();
-    if (anchor) setPopover({ kind, anchor, open: true, id: (popover?.id ?? 0) + 1 });
+    if (trigger.current) setPopover({ kind, open: true, id: (popover?.id ?? 0) + 1 });
   };
   const hidePopover = () => setPopover((p) => (p === null ? null : { ...p, open: false }));
   // Asked from outside: the same press of "Add reviewer", which is on the Overview.
@@ -380,9 +382,11 @@ export function PrDetail({
       className={active ? "pr-detail" : "pr-detail preview"}
       aria-label={`Pull request ${pr.repo}#${pr.number}`}
       onKeyDown={onKey}
-      onFocus={() => {
+      onFocus={(e) => {
+        text.focusProps.onFocus(e);
         if (!active) onActivate?.();
       }}
+      onBlur={text.focusProps.onBlur}
     >
       <header className="pr-topbar">
         <nav className="pr-crumbs secondary" aria-label="Breadcrumbs">
@@ -474,6 +478,7 @@ export function PrDetail({
         </div>
       </div>
       <div className="detail-main" ref={main} tabIndex={-1}>
+        {editing && <EditBar edit={text} saveText="Save" discardText="Discard your changes?" />}
         {confirming && (
           <ConfirmMerge
             text={`${mergeMethodText(pr)} ${pr.repo}#${pr.number} at ${shortOid(pr.head_oid)}?`}
@@ -530,6 +535,8 @@ export function PrDetail({
               onSubmit={text.save}
               onCancel={text.leave}
               onNext={() => text.bodyRef.current?.focus(0)}
+              onUndo={text.undoTitle}
+              onRedo={text.redoTitle}
               label="Title"
               inputRef={text.titleRef}
             />
@@ -660,7 +667,6 @@ export function PrDetail({
                 editorRef={text.bodyRef}
               />
             )}
-            {editing && <EditBar edit={text} saveText="Save" discardText="Discard your changes?" />}
 
             <section className="pr-section" aria-label="Checks" ref={checksSection} tabIndex={-1}>
               <h2 className="detail-section-heading">
@@ -775,7 +781,6 @@ export function PrDetail({
         <ChecksPopover
           key={popover.id}
           open={popover.open}
-          anchor={popover.anchor}
           trigger={checksTrigger}
           checks={checks}
           rerun={targets.length > 0 ? { asked: retryAsked, run: retry } : null}
@@ -787,7 +792,6 @@ export function PrDetail({
         <ReviewerPopover
           key={popover.id}
           open={popover.open}
-          anchor={popover.anchor}
           trigger={reviewersTrigger}
           choices={reviewerChoices}
           requested={pr.requested_reviewers}
@@ -802,18 +806,9 @@ export function PrDetail({
 
 interface PopoverState {
   kind: "checks" | "reviewers";
-  anchor: DOMRect;
   open: boolean;
   id: number;
 }
-
-/** docs/design.md › Menu with search, after Linear's checks and people menus: 300 px wide. */
-const POPOVER_WIDTH = 300;
-const POPOVER_SEARCH = 36;
-const POPOVER_ROW = 32;
-const POPOVER_HEADING = 28;
-/** Rows shown before the list scrolls. */
-const POPOVER_VISIBLE = 10;
 
 /** One row of a popover: what it reads as, how it looks, and what picking it does. */
 interface PopoverRow {
@@ -841,7 +836,6 @@ function PrPopover({
   open,
   label,
   placeholder,
-  anchor,
   trigger,
   query,
   onQuery,
@@ -853,7 +847,6 @@ function PrPopover({
   open: boolean;
   label: string;
   placeholder: string;
-  anchor: DOMRect;
   trigger: RefObject<HTMLButtonElement | null>;
   query: string;
   onQuery: (query: string) => void;
@@ -871,9 +864,7 @@ function PrPopover({
   const listId = `pr-popover-${label.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}`;
 
   const rows = sections.reduce((n, s) => n + s.rows.length, 0);
-  const headings = sections.filter((s) => s.heading !== null).length;
-  const height = POPOVER_SEARCH + 8 + POPOVER_ROW * Math.min(Math.max(rows, 1), POPOVER_VISIBLE) + POPOVER_HEADING * headings;
-  const place = placeBox(anchor, { width: POPOVER_WIDTH, height }, { width: window.innerWidth, height: window.innerHeight });
+  usePanelPlacement(open, trigger, root, "start");
 
   useLayoutEffect(() => {
     if (activeId === null) return;
@@ -914,7 +905,6 @@ function PrPopover({
       className="menu field-menu pr-popover surface"
       role="dialog"
       aria-label={label}
-      style={{ top: place.top, left: place.left }}
       onKeyDown={onKey}
       onMouseDown={(e) => {
         if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
@@ -982,7 +972,6 @@ function PrPopover({
  */
 function ChecksPopover({
   open,
-  anchor,
   trigger,
   checks,
   rerun,
@@ -990,7 +979,6 @@ function ChecksPopover({
   onClose,
 }: {
   open: boolean;
-  anchor: DOMRect;
   trigger: RefObject<HTMLButtonElement | null>;
   checks: readonly Check[];
   /** The failing checks that can be re-run, and whether that was asked already. */
@@ -1056,7 +1044,6 @@ function ChecksPopover({
       open={open}
       label="Checks"
       placeholder="Open pull request checks..."
-      anchor={anchor}
       trigger={trigger}
       query={query}
       onQuery={setQuery}
@@ -1073,7 +1060,6 @@ function ChecksPopover({
  */
 function ReviewerPopover({
   open,
-  anchor,
   trigger,
   choices,
   requested,
@@ -1082,7 +1068,6 @@ function ReviewerPopover({
   onClose,
 }: {
   open: boolean;
-  anchor: DOMRect;
   trigger: RefObject<HTMLButtonElement | null>;
   choices: readonly ReviewerChoice[];
   requested: PullRequest["requested_reviewers"];
@@ -1133,7 +1118,6 @@ function ReviewerPopover({
       open={open}
       label="Add reviewer"
       placeholder="Select people..."
-      anchor={anchor}
       trigger={trigger}
       query={query}
       onQuery={setQuery}

@@ -101,6 +101,8 @@ export const SHORTCUTS = {
   "detail.toggleState": key("c", "Shift C", shifted),
   // R for reply: C is the PRD's create.
   "detail.comment": key("r", "R"),
+  // The last saved edit of the title and description, put back.
+  "detail.undoEdit": key("z", "Mod Z", { mod: true, shift: false }),
   "detail.reopen": key("Enter", "Enter"),
   "detail.discard": key("Delete", "Delete"),
 
@@ -147,6 +149,8 @@ export const SHORTCUTS = {
   "editor.italic": key("i", "Mod I", { mod: true, shift: false }),
   "editor.code": key("e", "Mod E", { mod: true, shift: false }),
   "editor.link": key("k", "Mod K", { mod: true, shift: false }),
+  "editor.undo": key("z", "Mod Z", { mod: true, shift: false }),
+  "editor.redo": any("Mod Shift Z", { key: "z", mod: true, shift: true }, { key: "y", mod: true, shift: false }),
   "box.post": key("Enter", "Mod Enter", mod),
   "box.leave": key("Escape", "Esc"),
   "review.approve": key("Enter", "Mod Enter", { mod: true, shift: false }),

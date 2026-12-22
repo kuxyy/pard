@@ -590,6 +590,10 @@ const STATE_MIGRATIONS: &[&str] = &[
         SELECT id, name, project_id, pinned, layout, filters, position, updated_at FROM saved_view;
      DROP TABLE saved_view;
      ALTER TABLE saved_view_next RENAME TO saved_view;",
+    // The color a project or a view draws its icon in, by name; NULL is none, which every row
+    // from before this column has.
+    "ALTER TABLE pard_project ADD COLUMN color TEXT;
+     ALTER TABLE saved_view ADD COLUMN color TEXT;",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").

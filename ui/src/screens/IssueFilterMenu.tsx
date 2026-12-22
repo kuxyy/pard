@@ -1,4 +1,4 @@
-import { FilterMenu, type MenuField } from "./FilterMenu.tsx";
+import { FilterChips, FilterMenu, type MenuField } from "./FilterMenu.tsx";
 import { FILTER_FIELDS, fieldName, filterChips, NO_MENU_FILTERS, type FilterField } from "./issue-filters.ts";
 import { NO_MILESTONE, NO_PRIORITY, type Filters } from "./issue-list.ts";
 
@@ -37,8 +37,8 @@ const ANY: Readonly<Record<FilterField, string>> = {
 
 const plain = (values: readonly string[]) => values.map((v) => ({ value: v, label: v }));
 
-/** The issue list's filters (status, label, priority, milestone, repository) in a `FilterMenu`. */
-export function IssueFilterMenu({ filters, options, onChange, request }: Props) {
+/** The issue list's filters (status, label, priority, milestone, repository). */
+function menuFields(filters: Filters, options: FilterOptions): MenuField[] {
   const chips = filterChips(filters);
   const choices: Readonly<Record<FilterField, { value: string; label: string }[]>> = {
     status: plain(options.statuses),
@@ -47,7 +47,7 @@ export function IssueFilterMenu({ filters, options, onChange, request }: Props) 
     milestone: [{ value: NO_MILESTONE, label: "No milestone" }, ...plain(options.milestones)],
     repo: plain(options.repos ?? []),
   };
-  const fields: MenuField[] = FILTER_FIELDS.filter((field) => field !== "repo" || options.repos !== null).map((field) => ({
+  return FILTER_FIELDS.filter((field) => field !== "repo" || options.repos !== null).map((field) => ({
     id: field,
     label: LABELS[field],
     name: `Filter by ${fieldName(field)}`,
@@ -56,12 +56,19 @@ export function IssueFilterMenu({ filters, options, onChange, request }: Props) 
     options: choices[field],
     chip: chips.find((c) => c.field === field)?.text ?? null,
   }));
+}
+
+export function IssueFilterMenu({ filters, options, onChange, request }: Props) {
   return (
     <FilterMenu
-      fields={fields}
+      fields={menuFields(filters, options)}
       onSet={(id, value) => onChange({ [id]: value })}
       onClear={() => onChange(NO_MENU_FILTERS)}
       request={request}
     />
   );
+}
+
+export function IssueFilterChips({ filters, options, onChange }: Omit<Props, "request">) {
+  return <FilterChips fields={menuFields(filters, options)} onSet={(id, value) => onChange({ [id]: value })} />;
 }

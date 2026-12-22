@@ -6,6 +6,7 @@ import { filterChoices } from "./field-edit.ts";
 import type { PlanningChoice, PlanningMenu, PriorityHint } from "./planning.ts";
 import { keyText, pressed } from "../shortcuts/registry.ts";
 import { placeBox } from "./select-menu.ts";
+import { usePlacement } from "./use-popover.ts";
 import { placeAt } from "./context-menu.ts";
 
 /** Where the menu or the note opens: under this box, or above it when there is no room below. */
@@ -13,6 +14,9 @@ export interface Anchor {
   left: number;
   top: number;
   bottom: number;
+  right?: number;
+  /** The button or row it was measured from: read again while open, so a resize moves the menu. */
+  element?: Element;
   /** Opens as a submenu of a box with these sides, its first option level with `top`. */
   beside?: { left: number; right: number };
 }
@@ -37,6 +41,13 @@ export function placeMenu(anchor: Anchor, height: number, view: { width: number;
     return placeAt(at, { width: WIDTH, height }, view, left, view.height);
   }
   return placeBox(anchor, { width: WIDTH, height }, view);
+}
+
+/** The anchor where its element is now; as measured when the element is gone or hidden. */
+export function liveAnchor(anchor: Anchor): Anchor {
+  if (anchor.element?.isConnected !== true) return anchor;
+  const { left, top, right, bottom, width, height } = anchor.element.getBoundingClientRect();
+  return width === 0 && height === 0 ? anchor : { ...anchor, left, top, right, bottom };
 }
 
 interface MenuProps {
@@ -132,6 +143,8 @@ export function ChoiceMenu<T extends Choosable>({
     SEARCH + 2 * PADDING + OPTION * Math.min(Math.max(choices.length, 1), VISIBLE) +
     (anyDisabled ? REASON : 0) + HINT * hints.length;
   const place = placeMenu(anchor, height, { width: window.innerWidth, height: window.innerHeight });
+  // The height counts every choice, so typing in the search does not move the menu.
+  usePlacement(true, root, (size, view) => placeMenu(liveAnchor(anchor), Math.max(height, size.height), view));
 
   // The active option stays in view while the arrows move.
   useLayoutEffect(() => {
@@ -253,7 +266,7 @@ export const NOTE_MS = 4000;
 export function anchorOf(element: Element | null): Anchor {
   if (element !== null) {
     const box = element.getBoundingClientRect();
-    return { left: box.left, top: box.top, bottom: box.bottom };
+    return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, element };
   }
   const middle = window.innerHeight / 3;
   return { left: window.innerWidth / 2 - 105, top: middle, bottom: middle };
@@ -265,7 +278,9 @@ export function anchorOf(element: Element | null): Anchor {
  * click or `NOTE_MS` close it; the key still does what it does.
  */
 export function FieldNote({ text, anchor, onClose }: { text: string; anchor: Anchor; onClose: () => void }) {
+  const note = useRef<HTMLParagraphElement>(null);
   const place = placeMenu(anchor, SEARCH, { width: window.innerWidth, height: window.innerHeight });
+  usePlacement(true, note, (size, view) => placeMenu(liveAnchor(anchor), size.height, view));
   useEffect(() => {
     const timer = setTimeout(onClose, NOTE_MS);
     // Added after the key that opened it has passed.
@@ -282,7 +297,7 @@ export function FieldNote({ text, anchor, onClose }: { text: string; anchor: Anc
     };
   }, [onClose]);
   return (
-    <p className="field-note surface" role="status" style={{ top: place.top, left: place.left }}>
+    <p ref={note} className="field-note surface" role="status" style={{ top: place.top, left: place.left }}>
       {text}
     </p>
   );

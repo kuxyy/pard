@@ -13,6 +13,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Timestamp;
+use crate::color_name::ColorName;
 use crate::db::{DbError, Writer};
 use crate::icon_name::IconName;
 use crate::ids::IdGenerator;
@@ -35,6 +36,8 @@ pub struct PardProject {
     pub id: String,
     pub name: String,
     pub icon: IconName,
+    /// `None` draws the icon in no color of its own.
+    pub color: Option<ColorName>,
     pub sources: Vec<ProjectSource>,
 }
 
@@ -45,6 +48,8 @@ pub struct PardProjectDraft {
     pub id: Option<String>,
     pub name: String,
     pub icon: IconName,
+    /// `None` draws the icon in no color of its own.
+    pub color: Option<ColorName>,
     pub sources: Vec<ProjectSource>,
 }
 
@@ -112,7 +117,7 @@ pub(crate) fn list(state: &Writer) -> Result<Vec<PardProject>, DbError> {
 pub(crate) fn live_projects(c: &Connection) -> rusqlite::Result<Vec<PardProject>> {
     let mut projects = c
         .prepare(
-            "SELECT id, name, icon FROM pard_project WHERE deleted_at IS NULL
+            "SELECT id, name, icon, color FROM pard_project WHERE deleted_at IS NULL
              ORDER BY position, id",
         )?
         .query_map([], |r| {
@@ -120,6 +125,7 @@ pub(crate) fn live_projects(c: &Connection) -> rusqlite::Result<Vec<PardProject>
                 id: r.get(0)?,
                 name: r.get(1)?,
                 icon: IconName::project(&r.get::<_, String>(2)?),
+                color: ColorName::read(r.get::<_, Option<String>>(3)?.as_deref()),
                 sources: Vec::new(),
             })
         })?
@@ -210,7 +216,12 @@ fn save_in(
     }
 
     let id = match current {
-        Some(p) if p.name == name && p.icon == draft.icon && p.sources == sources => {
+        Some(p)
+            if p.name == name
+                && p.icon == draft.icon
+                && p.color == draft.color
+                && p.sources == sources =>
+        {
             return Ok(Saved {
                 id: p.id.clone(),
                 changed: Changed::default(),
@@ -219,8 +230,14 @@ fn save_in(
         Some(p) => {
             tx.execute(
                 "UPDATE pard_project SET name = ?2, icon = ?3,
-                     updated_at = max(?4, updated_at + 1) WHERE id = ?1",
-                params![p.id, name, draft.icon.as_str(), now],
+                     updated_at = max(?4, updated_at + 1), color = ?5 WHERE id = ?1",
+                params![
+                    p.id,
+                    name,
+                    draft.icon.as_str(),
+                    now,
+                    draft.color.as_ref().map(ColorName::as_str)
+                ],
             )?;
             tx.execute(
                 "DELETE FROM pard_project_source WHERE project_id = ?1",
@@ -231,10 +248,16 @@ fn save_in(
         None => {
             let id = format!("pp_{}", ids.next());
             tx.execute(
-                "INSERT INTO pard_project (id, name, icon, position, updated_at)
+                "INSERT INTO pard_project (id, name, icon, position, updated_at, color)
                  VALUES (?1, ?2, ?3,
-                         (SELECT COALESCE(MAX(position) + 1, 0) FROM pard_project), ?4)",
-                params![id, name, draft.icon.as_str(), now],
+                         (SELECT COALESCE(MAX(position) + 1, 0) FROM pard_project), ?4, ?5)",
+                params![
+                    id,
+                    name,
+                    draft.icon.as_str(),
+                    now,
+                    draft.color.as_ref().map(ColorName::as_str)
+                ],
             )?;
             touch_order(&tx, now)?;
             id

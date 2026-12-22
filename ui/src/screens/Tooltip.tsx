@@ -1,6 +1,8 @@
 import "./Tooltip.css";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { placeBox } from "./select-menu.ts";
+import { usePlacement } from "./use-popover.ts";
 import { usePresence } from "./use-presence.ts";
 import { useTooltip } from "./use-tooltip.ts";
 import { KeyChips } from "../shortcuts/KeyChips.tsx";
@@ -39,7 +41,7 @@ export function Floating({
   useLayoutEffect(() => {
     const element = ref.current;
     // A leaving one stays where it is: its anchor may be gone.
-    if (element === null || !open) return;
+    if (element === null || !open || className === "popover") return;
     const from = anchor.getBoundingClientRect();
     const { offsetWidth: width, offsetHeight: height } = element;
     const left = side === "right" ? from.right + 8 : from.left;
@@ -52,6 +54,8 @@ export function Floating({
     const origin = side === "right" ? "left center" : above < EDGE ? "center top" : "center bottom";
     element.style.setProperty("--surface-origin", origin);
   });
+  // A popover is what its button opens, so it goes where every menu does.
+  usePlacement(open && className === "popover", ref, (size, view) => placeBox(anchor.getBoundingClientRect(), size, view));
   if (!present) return null;
   return createPortal(
     <div

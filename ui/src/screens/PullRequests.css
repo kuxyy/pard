@@ -78,7 +78,7 @@
   }
 }
 
-/* The filter bar: the text, the author switch and the filter menu with its chips, over both panes. */
+/* The filter bar: the text, the author switch, the chips and the filter button, over both panes. */
 .filters.pr-filters {
   grid-row: 1;
   grid-column: 1 / -1;
@@ -381,6 +381,12 @@
 .pr-detail .detail-main {
   flex: 1;
   padding: 4px 8px 32px 20px;
+}
+
+/* The edit bar cancels this scroller's own top padding (base.css › .edit-bar). */
+.pr-detail .edit-bar {
+  top: -4px;
+  margin-top: -4px;
 }
 
 .pr-byline {

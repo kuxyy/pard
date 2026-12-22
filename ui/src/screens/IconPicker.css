@@ -14,10 +14,9 @@
   color: var(--text-primary);
 }
 
+/* Fixed, so no scrolling ancestor cuts it (the view editor's body); `usePanelPlacement` places it. */
 .icon-picker-panel {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
+  position: fixed;
   z-index: 3;
   display: flex;
   flex-direction: column;

@@ -26,7 +26,7 @@ import {
 } from "./new-issue.ts";
 import type { PardProject } from "./project-sources.ts";
 
-const pard = { id: "pp_1", name: "Pard bugs", icon: "Cube", sources: [{ repo: "kuxyy/pard", label: "bug" }, { repo: "kuxyy/site", label: null }] } as PardProject;
+const pard = { id: "pp_1", name: "Pard bugs", icon: "Cube", color: null, sources: [{ repo: "kuxyy/pard", label: "bug" }, { repo: "kuxyy/site", label: null }] } as PardProject;
 
 test("the repositories are the scope's own first, then the chosen ones, once each", () => {
   assert.deepEqual(newIssueRepos(["kuxyy/site"], ["kuxyy/pard", "kuxyy/site"]), ["kuxyy/site", "kuxyy/pard"]);

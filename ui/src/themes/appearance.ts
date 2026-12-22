@@ -140,6 +140,20 @@ export const TOKEN_GROUPS: readonly TokenGroup[] = [
       { token: "syntax/comment", role: "Comment" },
     ],
   },
+  {
+    id: "hues",
+    label: "Project and view colors",
+    tokens: [
+      { token: "hue/red", role: "Red" },
+      { token: "hue/orange", role: "Orange" },
+      { token: "hue/yellow", role: "Yellow" },
+      { token: "hue/green", role: "Green" },
+      { token: "hue/teal", role: "Teal" },
+      { token: "hue/blue", role: "Blue" },
+      { token: "hue/purple", role: "Purple" },
+      { token: "hue/pink", role: "Pink" },
+    ],
+  },
 ];
 
 const BUILT_IN_NAMES_LOWER = new Set(BUILT_IN_THEMES.map((t) => t.name.toLowerCase()));

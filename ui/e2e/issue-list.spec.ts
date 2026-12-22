@@ -212,8 +212,8 @@ test("the view menu's split row switches the priority icons between lines and ba
   await viewButton(page).focus();
   await page.keyboard.press("Enter");
   const menu = page.getByRole("menu", { name: "View" });
-  // It hangs from the button's right edge, so it grows from that corner (ViewSwitcher.css).
-  await expect(menu).toHaveCSS("transform-origin", "210px 0px");
+  // It hangs from the button's right edge, so it grows from the middle of that 28 px button (`placeBox`).
+  await expect(menu).toHaveCSS("transform-origin", "196px 0px");
   const row = menu.getByRole("group", { name: "Priority icons" });
   await expect(row.getByRole("menuitemradio", { name: "Bars" })).toHaveAttribute("aria-checked", "true");
   await expect(menu.getByRole("menuitemradio", { name: "List" })).toBeFocused();

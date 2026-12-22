@@ -16,6 +16,7 @@ const held = (name: string, ...repos: string[]): PardProject => ({
   id: name,
   name,
   icon: "Cube",
+  color: null,
   sources: repos.map((repo) => ({ repo, label: null })),
 });
 

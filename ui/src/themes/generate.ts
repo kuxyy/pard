@@ -22,9 +22,9 @@
 // Status, priority and check icons: one hue per family (FAMILIES), moved until 3:1 on every
 // background of CHECK_ICON_BACKGROUNDS. Neutral signs reuse the text levels.
 
-import { CHECK_ICON_BACKGROUNDS, MUTED_BACKGROUNDS, PROSE_BACKGROUNDS, SYNTAX_BACKGROUNDS, contrast } from "./contrast.ts";
+import { HUE_BACKGROUNDS, CHECK_ICON_BACKGROUNDS, MUTED_BACKGROUNDS, PROSE_BACKGROUNDS, SYNTAX_BACKGROUNDS, contrast } from "./contrast.ts";
 import { hexToLch, lchToHex, mixHex, nearestLightness, type Lch } from "./color-space.ts";
-import { OVERLAY, accentHover, navText, proseText, readableText, syntaxColors } from "./derive.ts";
+import { OVERLAY, accentHover, hueColors, navText, proseText, readableText, syntaxColors } from "./derive.ts";
 import type { ColorToken, ThemeFile } from "./tokens.ts";
 
 /** `#RRGGBB`, or `[lightness, chroma, hue]` when hex would lose the hue of a near grey. */
@@ -186,6 +186,8 @@ export function generateTheme(inputs: ThemeInputs): ThemeFile {
   }
 
   Object.assign(colors, syntaxColors(SYNTAX_BACKGROUNDS.map((bg) => colors[bg]), colors["text/muted"]));
+
+  Object.assign(colors, hueColors(HUE_BACKGROUNDS.map((bg) => colors[bg])));
 
   colors.overlay = OVERLAY[kind];
   return { name, kind, colors };

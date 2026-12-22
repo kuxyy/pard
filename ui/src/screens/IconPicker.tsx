@@ -1,11 +1,13 @@
 import "./IconPicker.css";
-import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { iconLabel, iconName, orderedNames, searchIcons } from "../icons/catalogue.ts";
 import { useCatalogue } from "../icons/icon-catalogue.ts";
 import { iconSections, pickerRows, stepIcon, type PickerRow } from "../icons/icon-sections.ts";
 import { NamedIcon } from "../icons/ProjectIcons.tsx";
 import { pressed } from "../shortcuts/registry.ts";
+import { ColorSwatches } from "./ColorSwatches.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { usePanelPlacement } from "./use-popover.ts";
 
 /** Icons per row of the grid, for the vertical arrows and the rows drawn. */
 export const ICON_COLUMNS = 8;
@@ -25,15 +27,18 @@ interface Props {
   /** What it is the icon of, for the button's name: "Project icon", "View icon". */
   label: string;
   onPick: (icon: string) => void;
+  /** The hue the icon is drawn in, or `null`. */
+  color: string | null;
+  onColor: (color: string | null) => void;
 }
 
 /**
- * An icon button that opens every Keyline icon (`catalogue.ts`): a search field over a grid. The
- * focus stays in the field; the arrows walk the grid, `Enter` picks, `Esc` closes. With nothing
- * typed the grid is in sections under headings; a search is one flat grid, best match first. Only
- * the rows in sight are drawn, so the whole catalogue opens at once.
+ * An icon button that opens every Keyline icon (`catalogue.ts`): color swatches, then a search
+ * field over a grid. The focus starts in the field; the arrows walk the grid, `Enter` picks, `Esc`
+ * closes. With nothing typed the grid is in sections under headings; a search is one flat grid,
+ * best match first. Only the rows in sight are drawn, so the whole catalogue opens at once.
  */
-export function IconPicker({ icon, fallback, label, onPick }: Props) {
+export function IconPicker({ icon, fallback, label, onPick, color, onColor }: Props) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const current = iconName(icon);
@@ -63,14 +68,17 @@ export function IconPicker({ icon, fallback, label, onPick }: Props) {
             onClick={() => (open ? close(true) : setOpen(true))}
             {...trigger}
           >
-            <NamedIcon name={icon} fallback={fallback} />
+            <NamedIcon name={icon} fallback={fallback} color={color} />
           </button>
         )}
       </Tooltip>
       {open && (
         <IconPanel
+          button={button}
           current={current}
           label={label}
+          color={color}
+          onColor={onColor}
           onPick={(picked) => {
             onPick(picked);
             close(true);
@@ -82,7 +90,10 @@ export function IconPicker({ icon, fallback, label, onPick }: Props) {
   );
 }
 
-function IconPanel({ current, label, onPick, onClose }: {
+function IconPanel({ button, current, label, color, onColor, onPick, onClose }: {
+  button: RefObject<HTMLButtonElement | null>;
+  color: string | null;
+  onColor: (color: string | null) => void;
   current: string;
   label: string;
   onPick: (icon: string) => void;
@@ -118,6 +129,9 @@ function IconPanel({ current, label, onPick, onClose }: {
     const worn = query.trim() === "" ? shown.indexOf(current) : -1;
     setAt(Math.max(worn, 0));
   }
+
+  const panel = useRef<HTMLDivElement>(null);
+  usePanelPlacement(true, button, panel, "start");
 
   useLayoutEffect(() => field.current?.focus(), []);
 
@@ -200,7 +214,20 @@ function IconPanel({ current, label, onPick, onClose }: {
   });
 
   return (
-    <div className="icon-picker-panel surface" role="dialog" aria-label={`Choose the ${label.toLowerCase()}`}>
+    <div
+      ref={panel}
+      className="icon-picker-panel surface"
+      role="dialog"
+      aria-label={`Choose the ${label.toLowerCase()}`}
+      onKeyDown={(e) => {
+        // From the swatches: the search field takes its own `Esc` first.
+        if (!pressed(e, "dialog.cancel")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }}
+    >
+      <ColorSwatches color={color} onColor={onColor} />
       <input
         ref={field}
         className="field icon-picker-search"
@@ -230,6 +257,8 @@ function IconPanel({ current, label, onPick, onClose }: {
             role="listbox"
             aria-label="Icons"
             aria-busy={catalogue === null || undefined}
+            // A press on a heading or between cells leaves the focus, and so the picker, where it is.
+            onMouseDown={(e) => e.preventDefault()}
             style={{ height: tops[rows.length] }}
           >
             <div className="icon-picker-rows" role="presentation" style={{ transform: `translateY(${tops[first] ?? 0}px)` }}>

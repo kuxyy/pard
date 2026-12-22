@@ -5,6 +5,7 @@
 
 pub mod actions;
 pub mod clock;
+pub mod color_name;
 mod db;
 mod fonts;
 pub mod github;

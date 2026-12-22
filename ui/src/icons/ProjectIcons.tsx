@@ -1,7 +1,8 @@
 // The icon a pard project or a saved view wears: one Keyline drawing by name, from the catalogue
-// (`catalogue.ts`), 14 px in `currentColor`.
+// (`catalogue.ts`), 14 px in `currentColor` or in a hue of its own.
 
 import { drawingOf, iconName, PROJECT_DEFAULT_ICON, VIEW_DEFAULT_ICON } from "./catalogue.ts";
+import { hueColor } from "./hues.ts";
 import { useCatalogue } from "./icon-catalogue.ts";
 import { Icon } from "./Icon.tsx";
 import { KEYLINE, type Drawing } from "./keyline.ts";
@@ -36,17 +37,23 @@ function classes(className?: string) {
   return className ? `project-icon ${className}` : "project-icon";
 }
 
+interface NamedProps {
+  className?: string;
+  /** A hue name (`hues.ts`); none, or one this build does not know, draws in the text's color. */
+  color?: string | null | undefined;
+}
+
 /** A Keyline icon by name, with what to draw when the name is not in the catalogue. */
-export function NamedIcon({ name, fallback, className }: { name: string; fallback: string; className?: string }) {
-  return <Icon drawing={useNamedDrawing(name, fallback)} className={classes(className)} />;
+export function NamedIcon({ name, fallback, className, color }: { name: string; fallback: string } & NamedProps) {
+  return <Icon drawing={useNamedDrawing(name, fallback)} className={classes(className)} color={hueColor(color)} />;
 }
 
-export function ProjectIcon({ icon, className }: { icon: string; className?: string }) {
-  return <NamedIcon name={icon} fallback={PROJECT_DEFAULT_ICON} {...(className === undefined ? {} : { className })} />;
+export function ProjectIcon({ icon, ...props }: { icon: string } & NamedProps) {
+  return <NamedIcon name={icon} fallback={PROJECT_DEFAULT_ICON} {...props} />;
 }
 
-export function SavedViewIcon({ icon, className }: { icon: string; className?: string }) {
-  return <NamedIcon name={icon} fallback={VIEW_DEFAULT_ICON} {...(className === undefined ? {} : { className })} />;
+export function SavedViewIcon({ icon, ...props }: { icon: string } & NamedProps) {
+  return <NamedIcon name={icon} fallback={VIEW_DEFAULT_ICON} {...props} />;
 }
 
 /** The drawing of "Not in a project". */

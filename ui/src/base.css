@@ -577,9 +577,37 @@ input.checkbox:focus-visible {
   background-color: var(--bg-hover);
 }
 
-/* Pushes what acts on the view (Update view, Create view, Display, the switch) to the right. */
-.filters-spacer {
-  flex: 1;
+/* The chips of the filters on: they wrap among themselves, in the room the right group leaves. */
+.filters-chips {
+  display: flex;
+  flex: 1 1 140px;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.filters-chips:empty {
+  display: none;
+}
+
+/* What acts on the view (count, Update view, Create view, filter, view): at the right, never apart. */
+.filters-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* The filter and view buttons of the bar. */
+.bar-icon-button {
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+}
+
+.bar-icon-button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .button.filters-small-button {
@@ -587,7 +615,6 @@ input.checkbox:focus-visible {
 }
 
 .filter-count {
-  margin-left: auto;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   font-size: var(--type-meta-size);
@@ -956,7 +983,12 @@ input.checkbox:focus-visible {
   letter-spacing: var(--type-title-tracking);
 }
 
-.detail-title.editable,
+.detail-title.editable {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.detail-title.editable > span,
 .description-editable {
   cursor: text;
 }
@@ -990,9 +1022,27 @@ input.checkbox:focus-visible {
   display: contents;
 }
 
-/* Save and Cancel under text edited in place: quiet, in the tertiary tone. */
-.in-place-actions {
-  margin: 0 0 16px;
+/*
+ * Save and Cancel, or the question, at the top of text edited in place: it stays in sight at any
+ * scroll. The negative top cancels the scroller's own padding.
+ */
+.edit-bar {
+  position: sticky;
+  z-index: 1;
+  top: -12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 760px;
+  margin: -12px 0 8px;
+  padding: 8px 0;
+  background: var(--bg-panel);
+}
+
+.edit-bar .problem {
+  margin: 0;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .detail-meta {
@@ -1513,6 +1563,11 @@ input.checkbox:focus-visible {
   .issue-detail .detail-side {
     overflow: visible;
     padding: 0 0 32px;
+  }
+
+  /* The whole issue scrolls here, and it has no padding to cancel. */
+  .issue-detail .edit-bar {
+    top: 0;
   }
 }
 
@@ -2186,11 +2241,6 @@ input.checkbox:focus-visible {
   pointer-events: none;
 }
 
-/* The menus of base.css and the screens open away from their trigger's edge. */
-.menu.surface {
-  --surface-origin: top left;
-}
-
 /*
  * A dialog and the scrim behind it, both driven by `data-state`. The scrim is a sibling of the
  * dialog, not its parent, so the dialog itself stays opaque.
@@ -2413,4 +2463,35 @@ input.checkbox:focus-visible {
 
 .side-due.overdue {
   color: var(--danger);
+}
+
+/* In a narrow window, the properties as a row of pills under the title (IssueDetail). */
+.property-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -12px 0 24px;
+}
+
+.property-pill {
+  background: none;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  cursor: pointer;
+}
+
+.property-unset {
+  color: var(--text-muted);
+}
+
+.property-pill .side-due {
+  margin-left: 0;
+}
+
+.property-pills + .side-hint {
+  margin: -16px 0 24px;
+}
+
+.detail-updated {
+  margin-left: auto;
 }
