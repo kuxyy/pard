@@ -106,7 +106,7 @@ Projects group issues ([ADR-0013](adr/0013-pard-projects-group-issues.md)):
 - **Sync.** On request, projects are kept in a private repository of the user's own account and show on their other computers. Sharing that repository shares the projects with a team.
 - **Copy from a GitHub Project.** On request, once: pard shows what would change (status, priority, estimate, and iterations to milestones) and what stays out and why, then writes it to the issues. What an issue already has wins, no issue is closed or reopened, and no milestone is created. It asks GitHub for the permission to read Projects only then. The GitHub Project stays as it was.
 
-Sign-in uses GitHub's device flow. The app copies the one-time code to the clipboard and opens `github.com/login/device` in the browser, so the user only pastes it and approves. If copying fails, clicking the code selects it for manual copying. The app renews the token by itself. The user signs in again only after six months without opening the app.
+Sign-in uses GitHub's device flow. The app copies the one-time code to the clipboard and opens `github.com/login/device` in the browser, so the user only pastes it and approves. If copying fails, clicking the code selects it for manual copying. The app renews the token by itself. The user signs in again after six months without opening the app, or when GitHub refuses the token and its renewal: the app then forgets the token, keeps the local data and shows the sign-in screen with the reason. A network failure while renewing never signs the user out.
 
 The same rich editor serves the issue description, comments and documents.
 

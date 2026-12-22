@@ -4,6 +4,7 @@
 
 use engine::clock::Timestamp;
 use engine::github::GithubError;
+use engine::github::real::auth::{AuthError, Grant};
 use engine::{Advanced, FailureCause};
 
 /// The longest sleep, so a sleeping laptop that wakes up does not wait out a stale timer.
@@ -35,6 +36,57 @@ pub fn after_advance(advanced: &Advanced, now: Timestamp, just_refreshed: bool) 
     }
     Next::Sleep {
         ms: (advanced.next_wake.0 - now.0).clamp(0, MAX_SLEEP_MS),
+    }
+}
+
+/// How trading the refresh token ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refreshed {
+    /// A new pair is in use.
+    Renewed,
+    /// GitHub refused it, or there is no refresh token to trade: only a new sign-in helps.
+    Refused,
+    /// GitHub could not be reached or answered something unexpected: the token may still be good.
+    Unreachable,
+}
+
+/// Classifies what the sign-in client answered.
+pub fn refreshed(answer: &Result<Grant, AuthError>) -> Refreshed {
+    match answer {
+        Ok(Grant::Granted(_)) => Refreshed::Renewed,
+        Ok(Grant::Expired | Grant::Denied) | Err(AuthError::Refused(_)) => Refreshed::Refused,
+        Ok(Grant::Pending | Grant::SlowDown { .. })
+        | Err(AuthError::Network(_) | AuthError::Unexpected(_)) => Refreshed::Unreachable,
+    }
+}
+
+/// What the loop does after a refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterRefresh {
+    Advance,
+    SignOut,
+    /// Wait this long, unless something wakes the loop first.
+    Wait {
+        ms: i64,
+    },
+}
+
+/// The wait after the first unreachable refresh; it doubles with each one in a row.
+const FIRST_BACKOFF_MS: i64 = 30_000;
+const MAX_BACKOFF_MS: i64 = 300_000;
+
+/// `failures`: how many refreshes in a row were unreachable, this one included.
+pub fn after_refresh(refreshed: Refreshed, failures: u32) -> AfterRefresh {
+    match refreshed {
+        Refreshed::Renewed => AfterRefresh::Advance,
+        Refreshed::Refused => AfterRefresh::SignOut,
+        Refreshed::Unreachable => {
+            // Five doublings are already past the longest wait.
+            let doublings = failures.clamp(1, 5) - 1;
+            AfterRefresh::Wait {
+                ms: (FIRST_BACKOFF_MS << doublings).min(MAX_BACKOFF_MS),
+            }
+        }
     }
 }
 

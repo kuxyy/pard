@@ -149,7 +149,7 @@ See [polling.md](polling.md) for the current polling intervals and measured idle
 
 The parts of milestones 1 to 10 and 12 a newcomer asks about first. Details live in module docstrings and tests.
 
-- **`src-tauri` (`pard`):** Opens `Engine` in the app data directory with `RealGithub` and the OS keychain token (`keyring`). Exposes typed commands and events via `tauri-specta` (`ui/src/ipc/bindings.ts`), one file per capability, with view types of its own so an engine type can change without changing the IPC. Drives `Engine::advance` in a loop woken by focus changes, actions, sign-in, or `next_wake`.
+- **`src-tauri` (`pard`):** Opens `Engine` in the app data directory with `RealGithub` and the OS keychain token (`keyring`). Exposes typed commands and events via `tauri-specta` (`ui/src/ipc/bindings.ts`), one file per capability, with view types of its own so an engine type can change without changing the IPC. Drives `Engine::advance` in a loop woken by focus changes, actions, sign-in, or `next_wake`. A refused token is refreshed (`sync_loop.rs`): a refused or missing refresh token signs out, an unreachable GitHub is retried after 30 s, doubling up to 5 min.
 - **`crates/engine` — core and storage:**
   - `db`: one non-`Clone` writer thread per SQLite file, `query_only` readers, WAL and PRAGMAs, `cache.db` rebuild on schema change, versioned `state.db` migrations, FTS5 tokenizer.
   - `replica`: `cache.db` upserts (`WHERE excluded.updated_at > updated_at RETURNING`), `read_cursor`, `write_queue` with crash-safe 3-step confirmation and recovery on open and before sends, and in-memory overlays for issues, comments, releases and pull requests ([ADR-0005](adr/0005-optimistic-writes-without-refetch.md), [ADR-0008](adr/0008-engine-facade-and-replica.md)).
