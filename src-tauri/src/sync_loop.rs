@@ -94,6 +94,7 @@ pub fn after_refresh(refreshed: Refreshed, failures: u32) -> AfterRefresh {
 mod tests {
     use super::*;
     use engine::github::Usage;
+    use engine::github::real::auth::Token;
     use engine::{Changed, Failure};
 
     fn advanced(next_wake: i64, failed: Vec<Failure>) -> Advanced {
@@ -148,5 +149,57 @@ mod tests {
             Next::Sleep { ms: 25_000 },
             "other failures wait their interval"
         );
+    }
+
+    fn granted() -> Grant {
+        Grant::Granted(Token {
+            access_token: "new".into(),
+            refresh_token: Some("next".into()),
+            expires_at: None,
+            refresh_expires_at: None,
+        })
+    }
+
+    #[test]
+    fn only_an_answer_that_kills_the_refresh_token_counts_as_refused() {
+        assert_eq!(refreshed(&Ok(granted())), Refreshed::Renewed);
+        for dead in [
+            Err(AuthError::Refused("bad_refresh_token".into())),
+            Ok(Grant::Expired),
+            Ok(Grant::Denied),
+        ] {
+            assert_eq!(refreshed(&dead), Refreshed::Refused);
+        }
+        for unsure in [
+            Err(AuthError::Network("no route".into())),
+            Err(AuthError::Unexpected("502".into())),
+            Ok(Grant::Pending),
+        ] {
+            assert_eq!(refreshed(&unsure), Refreshed::Unreachable);
+        }
+    }
+
+    /// Issue #37: a refused refresh looked like a network error, so the loop asked GitHub again
+    /// at once, for ever, and the user was never told to sign in.
+    #[test]
+    fn a_refused_refresh_signs_out_and_an_unreachable_one_waits_longer_each_time() {
+        assert_eq!(
+            after_refresh(Refreshed::Renewed, 0),
+            AfterRefresh::Advance,
+            "a new token is tried at once"
+        );
+        for failures in [0, 1, 7] {
+            assert_eq!(
+                after_refresh(Refreshed::Refused, failures),
+                AfterRefresh::SignOut
+            );
+        }
+        let waits = [0, 1, 2, 3, 4, 5, 6, 40, u32::MAX].map(|failures| {
+            match after_refresh(Refreshed::Unreachable, failures) {
+                AfterRefresh::Wait { ms } => ms / 1_000,
+                other => panic!("no network must not end in {other:?}"),
+            }
+        });
+        assert_eq!(waits, [30, 30, 60, 120, 240, 300, 300, 300, 300]);
     }
 }
