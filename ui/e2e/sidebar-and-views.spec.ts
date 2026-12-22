@@ -245,6 +245,7 @@ test("Create view in a project's issues takes the project, the view and the filt
         id: null,
         name: "Bug dates",
         icon: "calendar-check",
+        color: null,
         project_id: "pp_backend",
         pinned: true,
         layout: "Timeline",

@@ -179,7 +179,7 @@ export function Views({
             {groups.map((group) => (
               <div key={group.id} className="views-group">
                 <h2 className="views-group-heading">
-                  {group.project !== null ? <ProjectIcon icon={group.project.icon} /> : <IssuesIcon />}
+                  {group.project !== null ? <ProjectIcon icon={group.project.icon} color={group.project.color} /> : <IssuesIcon />}
                   <span>{group.label}</span>
                 </h2>
                 <div className="views-list" role="listbox" aria-label={`${group.label} views`}>
@@ -212,7 +212,7 @@ export function Views({
                         }}
                       >
                         <span className="views-row-icon">
-                          <SavedViewIcon icon={view.icon} />
+                          <SavedViewIcon icon={view.icon} color={view.color} />
                         </span>
                         <span className="views-row-main">
                           <span className="views-row-name">{view.name}</span>

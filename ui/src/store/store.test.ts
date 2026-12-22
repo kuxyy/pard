@@ -346,6 +346,7 @@ const pardProject = (id: string, name = id): PardProject => ({
   id,
   name,
   icon: "Cube",
+  color: null,
   sources: [{ repo: "kuxyy/pard", label: null }],
 });
 

@@ -1220,6 +1220,8 @@ export type PardProjectDraftView_Deserialize = {
 	name: string,
 	/**  The name of the Keyline drawing it wears (`box`, `rocket`). */
 	icon: string,
+	/**  The name of its hue (`blue`), or none. */
+	color?: string | null,
 	sources: PardProjectSourceView_Deserialize[],
 };
 
@@ -1229,6 +1231,8 @@ export type PardProjectDraftView_Serialize = {
 	name: string,
 	/**  The name of the Keyline drawing it wears (`box`, `rocket`). */
 	icon: string,
+	/**  The name of its hue (`blue`), or none. */
+	color: string | null,
 	sources: PardProjectSourceView_Serialize[],
 };
 
@@ -1260,6 +1264,8 @@ export type PardProjectView_Deserialize = {
 	name: string,
 	/**  The name of the Keyline drawing it wears (`box`, `rocket`). */
 	icon: string,
+	/**  The name of its hue (`blue`), or none. */
+	color?: string | null,
 	sources: PardProjectSourceView_Deserialize[],
 };
 
@@ -1269,6 +1275,8 @@ export type PardProjectView_Serialize = {
 	name: string,
 	/**  The name of the Keyline drawing it wears (`box`, `rocket`). */
 	icon: string,
+	/**  The name of its hue (`blue`), or none. */
+	color: string | null,
 	sources: PardProjectSourceView_Serialize[],
 };
 
@@ -1819,6 +1827,8 @@ export type SavedViewDraftView_Deserialize = {
 	id?: string | null,
 	name: string,
 	icon: string,
+	/**  The name of its hue (`blue`), or none. */
+	color?: string | null,
 	project_id?: string | null,
 	pinned: boolean,
 	layout: ViewLayoutView,
@@ -1830,6 +1840,8 @@ export type SavedViewDraftView_Serialize = {
 	id: string | null,
 	name: string,
 	icon: string,
+	/**  The name of its hue (`blue`), or none. */
+	color: string | null,
 	project_id: string | null,
 	pinned: boolean,
 	layout: ViewLayoutView,
@@ -1845,6 +1857,8 @@ export type SavedViewView_Deserialize = {
 	name: string,
 	/**  The name of the Keyline drawing it wears (`layers`, `rocket`). */
 	icon: string,
+	/**  The name of its hue (`blue`), or none. */
+	color?: string | null,
 	project_id?: string | null,
 	pinned: boolean,
 	layout: ViewLayoutView,
@@ -1857,6 +1871,8 @@ export type SavedViewView_Serialize = {
 	name: string,
 	/**  The name of the Keyline drawing it wears (`layers`, `rocket`). */
 	icon: string,
+	/**  The name of its hue (`blue`), or none. */
+	color: string | null,
 	project_id: string | null,
 	pinned: boolean,
 	layout: ViewLayoutView,

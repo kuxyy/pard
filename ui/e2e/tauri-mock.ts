@@ -287,11 +287,13 @@ export function pardProjectView(
   name: string,
   sources: (string | [string, string])[],
   icon = "box",
+  color: string | null = null,
 ) {
   return {
     id,
     name,
     icon,
+    color,
     sources: sources.map((s) => (typeof s === "string" ? { repo: s, label: null } : { repo: s[0], label: s[1] })),
   };
 }
@@ -303,6 +305,7 @@ export function savedViewView(
     project_id?: string | null;
     pinned?: boolean;
     icon?: string;
+    color?: string | null;
     layout?: "List" | "Board" | "Timeline" | "Split";
     filters?: Partial<{
       text: string;
@@ -318,6 +321,7 @@ export function savedViewView(
     id,
     name,
     icon: opts.icon ?? "layers",
+    color: opts.color ?? null,
     project_id: opts.project_id ?? null,
     pinned: opts.pinned ?? false,
     layout: opts.layout ?? "List",

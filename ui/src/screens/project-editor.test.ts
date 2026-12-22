@@ -28,7 +28,7 @@ import type { Issue } from "../store/store.ts";
 const CHOSEN = ["acme/api", "acme/web", "acme/docs"];
 const inRepo = (number: number, repo: string, ...labels: string[]): Issue =>
   issue(number, { repo, labels: labels.map((name) => ({ name, color: "" })) });
-const held = (...sources: PardProject["sources"]): PardProject => ({ id: "pp_1", name: "Backend", icon: "Rocket", sources });
+const held = (...sources: PardProject["sources"]): PardProject => ({ id: "pp_1", name: "Backend", icon: "Rocket", color: null, sources });
 
 test("a new draft starts empty, on the cube, with every chosen repository as a line", () => {
   const draft = startDraft(null, CHOSEN);
@@ -134,6 +134,7 @@ test("what Save sends: the id, the trimmed name, the icon and the sources", () =
     id: null,
     name: "Web",
     icon: "Bug",
+    color: null,
     sources: [{ repo: "acme/web", label: "ui" }],
   });
   assert.equal(draftView(draft, "pp_9").id, "pp_9");
