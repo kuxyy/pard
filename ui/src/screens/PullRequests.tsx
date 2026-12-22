@@ -114,6 +114,8 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
   // Reviews), never showing a PR the list opened before the filters left it out.
   const filteredOut = loaded && prs.size > 0 && groups.length === 0;
   const openedElsewhere = open !== null && open !== openedHere;
+  // The open PR's text is in the editor: a filter must not take it away.
+  const [editingText, setEditingText] = useState(false);
   // Why there is no row to show, or null.
   const listEmpty =
     groups.length > 0 ? null : !loaded ? (
@@ -125,7 +127,7 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
     );
   // The right pane: the open PR, or the focused row while the list has the keys.
   const shownPr =
-    filteredOut && !openedElsewhere
+    filteredOut && !openedElsewhere && !editingText
       ? undefined
       : (openPr ?? (open === null && focusKey !== null ? prByKey(store, focusKey) : undefined));
   const reviewerChoices = useMemo(
@@ -381,6 +383,7 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
             reviewerChoices={reviewerChoices}
             addReviewer={openPr !== undefined && reviewerFor === shownPr.node_id}
             onAddingReviewer={reviewerAsked}
+            onEditingChange={setEditingText}
           />
         ) : (
           (listEmpty ?? <EmptyState title="No pull request selected" text="Choose one in the list to see it here." />)

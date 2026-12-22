@@ -95,6 +95,8 @@ interface Props {
   /** Asked from outside (the row's menu): opens the reviewer popover, then says so. */
   addReviewer?: boolean;
   onAddingReviewer?: () => void;
+  /** The title and description are in the editor, or left it. */
+  onEditingChange?: (editing: boolean) => void;
 }
 
 /** How long a check picked in the checks popover stays highlighted. */
@@ -118,11 +120,16 @@ export function PrDetail({
   reviewerChoices = [],
   addReviewer = false,
   onAddingReviewer,
+  onEditingChange,
 }: Props) {
   const { detail, error: loadError, reload, refresh } = usePrDetail(pr.node_id, active);
   // The title and description edited where they are read, once the body is known.
   const [editing, setEditing] = useState(false);
   const [editAt, setEditAt] = useState<EditAt | null>(null);
+  useLayoutEffect(() => {
+    onEditingChange?.(editing);
+    return () => onEditingChange?.(false);
+  }, [editing, onEditingChange]);
   // The description is in the list's snapshot, so it is known, and editable, on the first frame; a
   // detail read whole replaces it.
   const body = detail?.body ?? pr.body;
@@ -138,11 +145,14 @@ export function PrDetail({
     problem: (title) => (title.trim() === "" ? "A pull request needs a title." : null),
     changed: (title, edited) => title !== pr.title || edited !== body,
     onSave: (title, edited) => {
-      setEditing(false);
       const changed = { title: title !== pr.title ? title : null, body: edited !== body ? edited : null };
-      if (changed.title === null && changed.body === null) return;
+      if (changed.title === null && changed.body === null) {
+        setEditing(false);
+        return;
+      }
       setProblem(null);
-      commands.editPr(pr.node_id, changed.title, changed.body).then(refresh, (e: unknown) => setProblem(problemText(e)));
+      // The editor closes once the edit is queued; a failure shows in its bar, over the text.
+      return commands.editPr(pr.node_id, changed.title, changed.body).then(refresh);
     },
     onCancel: () => setEditing(false),
     at: editAt,
@@ -390,6 +400,7 @@ export function PrDetail({
       onBlur={text.focusProps.onBlur}
     >
       <header className="pr-topbar">
+        {editing && <EditBar edit={text} saveText="Save" discardText="Discard your changes?" />}
         <nav className="pr-crumbs secondary" aria-label="Breadcrumbs">
           <button type="button" className="crumb" onClick={onBack}>
             {closes.length > 0 ? `${closes.length} ${closes.length === 1 ? "issue" : "issues"}` : pr.repo}
@@ -479,7 +490,6 @@ export function PrDetail({
         </div>
       </div>
       <div className="detail-main" ref={main} tabIndex={-1}>
-        {editing && <EditBar edit={text} saveText="Save" discardText="Discard your changes?" />}
         {confirming && (
           <ConfirmMerge
             text={`${mergeMethodText(pr)} ${pr.repo}#${pr.number} at ${shortOid(pr.head_oid)}?`}

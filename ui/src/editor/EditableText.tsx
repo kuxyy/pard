@@ -14,6 +14,7 @@ import {
 
 import { type KeyPress, pressed } from "../shortcuts/registry.ts";
 import { chips } from "../shortcuts/registry.ts";
+import { problemText } from "../ipc/use-event.ts";
 import { isTyping } from "../shortcuts/go.ts";
 import { leaveGuards } from "../screens/leave-guard.ts";
 import { RichText } from "../screens/RichText.tsx";
@@ -216,7 +217,8 @@ export function useInPlaceText(opts: {
   /** Why it cannot be saved yet; `null` when it can. */
   problem: (title: string, body: string) => string | null;
   changed: (title: string, body: string) => boolean;
-  onSave: (title: string, body: string) => void;
+  /** A promise keeps the editor open until it resolves; if it rejects, the text stays with why. */
+  onSave: (title: string, body: string) => unknown;
   onCancel: () => void;
   /** Where the editor opened: the title (`null` for the key), or a place in the description. */
   at: EditAt | null;
@@ -241,6 +243,8 @@ export function useInPlaceText(opts: {
   const was = useRef(false);
   // Saved or dropped, even before the next render: nothing is left to lose.
   const closed = useRef(false);
+  // A save is out and not answered yet.
+  const saving = useRef(false);
   // The way out that opened the question.
   const pending = useRef<(() => void) | null>(null);
   // Where the typing was, to go back to it.
@@ -259,6 +263,7 @@ export function useInPlaceText(opts: {
   useLayoutEffect(() => {
     if (editing && !was.current) {
       closed.current = false;
+      saving.current = false;
       pending.current = null;
       lastField.current = null;
       // A click in the description opens the editor there; `E` and a click on the title start at the title.
@@ -297,6 +302,7 @@ export function useInPlaceText(opts: {
     go?.();
   };
   const save = () => {
+    if (saving.current) return;
     const why = opts.problem(title, body);
     setShown(why);
     setAsking(false);
@@ -305,9 +311,29 @@ export function useInPlaceText(opts: {
       titleRef.current?.focus();
       return;
     }
-    closed.current = true;
-    opts.onSave(title, body);
-    go?.();
+    const sent = opts.onSave(title, body);
+    if (!(sent instanceof Promise)) {
+      closed.current = true;
+      go?.();
+      return;
+    }
+    saving.current = true;
+    sent.then(
+      () => {
+        saving.current = false;
+        // Discarded while it was out: the way out went with that.
+        if (closed.current) return;
+        close();
+        go?.();
+      },
+      (e: unknown) => {
+        saving.current = false;
+        setShown(problemText(e));
+        const field = lastField.current;
+        if (field?.isConnected) field.focus();
+        else titleRef.current?.focus();
+      },
+    );
   };
   const keepEditing = () => {
     pending.current = null;
@@ -402,84 +428,91 @@ export function useInPlaceText(opts: {
   };
 }
 
-/** The bar at the top of the page while text is edited: Save and Cancel, or the question before it is dropped. */
+/**
+ * Save and Cancel while text is edited, or the question before it is dropped. It takes no room: a
+ * holder of no height where it is put, with the surface floating at its right end.
+ */
 export function EditBar({ edit, saveText, discardText }: { edit: InPlace; saveText: string; discardText: string }) {
   const discard = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (edit.asking) discard.current?.focus();
   }, [edit.asking]);
   return (
-    <div
-      className="edit-bar"
-      // A press on the bar itself leaves the focus in the text.
-      onMouseDown={(e) => {
-        if (!(e.target instanceof Element && e.target.closest("button"))) e.preventDefault();
-      }}
-    >
-      {edit.problem !== null && (
-        <p className="problem" role="alert">
-          {edit.problem}
-        </p>
-      )}
-      {edit.asking ? (
-        <div
-          key="ask"
-          className="editor-ask"
-          role="alertdialog"
-          aria-label={discardText}
-          onKeyDown={(e: KeyPress & { preventDefault: () => void; stopPropagation: () => void }) => {
-            if (!pressed(e, "editor.cancel")) return;
-            e.preventDefault();
-            e.stopPropagation();
-            edit.keepEditing();
-          }}
-        >
-          <span>{discardText}</span>
-          <span className="spacer" />
-          <Tooltip label="Keep editing" keys={chips("editor.cancel")}>
-            {(trigger) => (
-              <button type="button" className="button tertiary" onClick={edit.keepEditing} {...trigger}>
-                Keep editing
-              </button>
-            )}
-          </Tooltip>
-          <Tooltip label="Discard" keys={chips("dialog.confirm")}>
-            {(trigger) => (
-              <button ref={discard} type="button" className="button secondary" onClick={edit.discard} {...trigger}>
-                Discard
-              </button>
-            )}
-          </Tooltip>
-          <Tooltip label={saveText} keys={chips("editor.save")}>
-            {(trigger) => (
-              <button type="button" className="button primary" onClick={edit.save} {...trigger}>
-                {saveText}
-              </button>
-            )}
-          </Tooltip>
-        </div>
-      ) : (
-        <div key="actions" className="editor-actions">
-          <span className="secondary" role="status">
-            {edit.dirty ? "Unsaved changes" : "Editing"}
-          </span>
-          <span className="spacer" />
-          <Tooltip label="Cancel" keys={chips("editor.cancel")}>
-            {(trigger) => (
-              <button type="button" className="button tertiary" onClick={edit.leave} {...trigger}>
-                Cancel
-              </button>
-            )}
-          </Tooltip>
-          <Tooltip label={saveText} keys={chips("editor.save")}>
-            {(trigger) => (
-              <button type="button" className="button tertiary" onClick={edit.save} {...trigger}>
-                {saveText}
-              </button>
-            )}
-          </Tooltip>
-        </div>
-      )}
+    <div className="edit-bar">
+      <div
+        className="edit-bar-surface"
+        // A press on the surface itself leaves the focus in the text.
+        onMouseDown={(e) => {
+          if (!(e.target instanceof Element && e.target.closest("button"))) e.preventDefault();
+        }}
+      >
+        {edit.problem !== null && (
+          <p className="problem" role="alert">
+            {edit.problem}
+          </p>
+        )}
+        {edit.asking ? (
+          <div
+            key="ask"
+            className="editor-ask"
+            role="alertdialog"
+            aria-label={discardText}
+            onKeyDown={(e: KeyPress & { preventDefault: () => void; stopPropagation: () => void }) => {
+              if (!pressed(e, "editor.cancel")) return;
+              e.preventDefault();
+              e.stopPropagation();
+              edit.keepEditing();
+            }}
+          >
+            <span>{discardText}</span>
+            <span className="edit-bar-buttons">
+              <Tooltip label="Keep editing" keys={chips("editor.cancel")}>
+                {(trigger) => (
+                  <button type="button" className="button tertiary" onClick={edit.keepEditing} {...trigger}>
+                    Keep editing
+                  </button>
+                )}
+              </Tooltip>
+              <Tooltip label="Discard" keys={chips("dialog.confirm")}>
+                {(trigger) => (
+                  <button ref={discard} type="button" className="button secondary" onClick={edit.discard} {...trigger}>
+                    Discard
+                  </button>
+                )}
+              </Tooltip>
+              <Tooltip label={saveText} keys={chips("editor.save")}>
+                {(trigger) => (
+                  <button type="button" className="button primary" onClick={edit.save} {...trigger}>
+                    {saveText}
+                  </button>
+                )}
+              </Tooltip>
+            </span>
+          </div>
+        ) : (
+          <div key="actions" className="editor-actions">
+            <span className="secondary" role="status">
+              {edit.dirty ? "Unsaved changes" : "Editing"}
+            </span>
+            <span className="edit-bar-buttons">
+              <Tooltip label="Cancel" keys={chips("editor.cancel")}>
+                {(trigger) => (
+                  <button type="button" className="button tertiary" onClick={edit.leave} {...trigger}>
+                    Cancel
+                  </button>
+                )}
+              </Tooltip>
+              <Tooltip label={saveText} keys={chips("editor.save")}>
+                {(trigger) => (
+                  <button type="button" className="button tertiary" onClick={edit.save} {...trigger}>
+                    {saveText}
+                  </button>
+                )}
+              </Tooltip>
+            </span>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
