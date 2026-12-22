@@ -103,6 +103,13 @@ for (const [size, viewport] of Object.entries(WINDOWS)) {
       await expect(dialog).toBeVisible();
       await settled(dialog);
       await growsFrom("icon picker", dialog.getByRole("button", { name: /icon: / }), page.locator(".icon-picker-panel"));
+      // Nothing cuts it: the dialog's body scrolls, and the panel is painted over it.
+      const painted = await page.locator(".icon-picker-panel").evaluate((panel) => {
+        const { left, top, right, bottom } = panel.getBoundingClientRect();
+        const corners = [[left + 12, top + 12], [right - 12, top + 12], [left + 12, bottom - 12], [right - 12, bottom - 12]] as const;
+        return corners.map(([x, y]) => panel.contains(document.elementFromPoint(x, y)));
+      });
+      expect(painted).toEqual([true, true, true, true]);
     });
   });
 }
