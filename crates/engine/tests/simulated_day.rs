@@ -329,6 +329,7 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
             id: None,
             name: "Backend 0".into(),
             icon: IconName::project("box"),
+            color: None,
             sources: vec![ProjectSource {
                 repo: repo(0),
                 label: None,
@@ -408,6 +409,7 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
                     id: Some(project_id.clone()),
                     name: format!("Backend {project_edits}"),
                     icon: IconName::project("box"),
+                    color: None,
                     sources: vec![ProjectSource {
                         repo: repo(0),
                         label: None,

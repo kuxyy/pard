@@ -1602,7 +1602,7 @@ function ProjectPill({ projects }: { projects: readonly PardProject[] }) {
     <Tooltip lines={projects.map((p) => ({ label: p.name }))}>
       {(trigger) => (
         <span className="pill row-pill row-project" data-own-hint {...trigger}>
-          {projects.length === 1 ? <ProjectIcon icon={first.icon} /> : <ProjectCubeIcon />}
+          {projects.length === 1 ? <ProjectIcon icon={first.icon} color={first.color} /> : <ProjectCubeIcon />}
           <span className="pill-text">{projectText(projects)}</span>
         </span>
       )}

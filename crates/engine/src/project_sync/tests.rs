@@ -180,6 +180,7 @@ fn draft(id: Option<&str>, name: &str) -> PardProjectDraft {
         id: id.map(str::to_string),
         name: name.to_string(),
         icon: IconName::project("box"),
+        color: None,
         sources: vec![ProjectSource {
             repo: repo("acme/api"),
             label: None,

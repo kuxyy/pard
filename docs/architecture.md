@@ -108,6 +108,7 @@ Full-text search with FTS5 over titles, bodies, comments and documents.
 - `draft` (text being edited for an issue, comment, release or document, with the source `sha`). Each new release draft has its own key from the first letter. When GitHub confirms a send, the text goes, unless more was typed since: that stays, under the release's real id
 - `source` (chosen repositories)
 - `pard_project`, `pard_project_source` and `pard_project_order` ([ADR-0013](adr/0013-pard-projects-group-issues.md)): each project has its own `updated_at`, a deleted one stays with `deleted_at` so a later sync can tell, and the order has its own date
+- `pard_project` and `saved_view` each keep an optional `color`, a palette name the engine only shape-checks; `projects.json` carries it only when set
 - `saved_view` (named filter/layout presets per project or All issues, with `pinned` state for the sidebar; deleting a project detaches and unpins its views)
 - `project_sync` (one row while sync is on: the private repository, the file's text, `sha` and `ETag` as last read or written, when the projects last matched it, and the reason it stopped)
 - `preference` (intervals, sidebar layout preferences, active theme, fonts, priority icon style)

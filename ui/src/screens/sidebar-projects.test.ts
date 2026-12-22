@@ -15,7 +15,7 @@ import type { PardProject } from "./project-sources.ts";
 import { isItem } from "./context-menu.ts";
 import { issue } from "../test/fixtures.ts";
 
-const p = (id: string): PardProject => ({ id, name: id, icon: "Cube", sources: [{ repo: "acme/api", label: null }] });
+const p = (id: string): PardProject => ({ id, name: id, icon: "Cube", color: null, sources: [{ repo: "acme/api", label: null }] });
 const IDS = ["a", "b", "c"];
 
 test("a project moves one place up or down, and not past either end", () => {

@@ -100,7 +100,7 @@ pub(crate) fn local_doc(state: &Writer, skip: Vec<String>) -> Result<Doc, DbErro
 
 fn local_doc_in(c: &Connection, skip: &[String]) -> rusqlite::Result<Doc> {
     let mut doc = Doc::default();
-    let mut rows = c.prepare("SELECT id, name, icon, updated_at, deleted_at FROM pard_project")?;
+    let mut rows = c.prepare("SELECT id, name, icon, updated_at, deleted_at, color FROM pard_project")?;
     let mut sources = c.prepare(
         "SELECT owner, repo, label FROM pard_project_source WHERE project_id = ?1
          ORDER BY position",
@@ -111,6 +111,7 @@ fn local_doc_in(c: &Connection, skip: &[String]) -> rusqlite::Result<Doc> {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 icon: r.get(2)?,
+                color: r.get(5)?,
                 sources: Vec::new(),
                 updated_at: r.get(3)?,
                 deleted_at: r.get(4)?,
@@ -198,16 +199,18 @@ fn apply(tx: &Connection, local: &Doc, merged: &Doc) -> rusqlite::Result<()> {
         }
         touched = true;
         tx.execute(
-            "INSERT INTO pard_project (id, name, icon, position, updated_at, deleted_at)
-             VALUES (?1, ?2, ?3, 0, ?4, ?5)
+            "INSERT INTO pard_project (id, name, icon, position, updated_at, deleted_at, color)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)
              ON CONFLICT (id) DO UPDATE SET name = excluded.name, icon = excluded.icon,
-                 updated_at = excluded.updated_at, deleted_at = excluded.deleted_at",
+                 updated_at = excluded.updated_at, deleted_at = excluded.deleted_at,
+                 color = excluded.color",
             params![
                 id,
                 project.name,
                 project.icon,
                 project.updated_at,
-                project.deleted_at
+                project.deleted_at,
+                project.color
             ],
         )?;
         tx.execute(

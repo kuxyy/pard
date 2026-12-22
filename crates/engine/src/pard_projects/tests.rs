@@ -74,6 +74,7 @@ fn draft(name: &str, sources: Vec<ProjectSource>) -> PardProjectDraft {
         id: None,
         name: name.to_string(),
         icon: IconName::project("box"),
+        color: None,
         sources,
     }
 }
@@ -436,6 +437,7 @@ async fn saving_without_an_id_creates_and_with_one_replaces() {
             id: Some(created.id.clone()),
             name: "API".into(),
             icon: IconName::project("star"),
+            color: None,
             sources: vec![labeled("acme/web", "ui"), whole("acme/api")],
         })
         .unwrap();
@@ -447,6 +449,7 @@ async fn saving_without_an_id_creates_and_with_one_replaces() {
             id: "pp_1".into(),
             name: "API".into(),
             icon: IconName::project("star"),
+            color: None,
             sources: vec![labeled("acme/web", "ui"), whole("acme/api")],
         }]
     );

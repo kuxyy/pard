@@ -466,7 +466,7 @@ export function AppShell({
                               openGlobalViewMenu(view, e.currentTarget, null);
                             }}
                           >
-                            <SavedViewIcon icon={view.icon} />
+                            <SavedViewIcon icon={view.icon} color={view.color} />
                             <span className="sidebar-label">{view.name}</span>
                           </button>
                         )}

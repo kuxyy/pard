@@ -47,6 +47,31 @@ export const SYNTAX_FOREGROUNDS = [
   "syntax/comment",
 ] as const satisfies readonly ColorToken[];
 
+/**
+ * The colors a project or a view draws its icon in (ADR-0009). An icon is not text, so 3:1
+ * (WCAG 1.4.11) on every background an icon sits on.
+ */
+export const HUE_TOKENS = [
+  "hue/red",
+  "hue/orange",
+  "hue/yellow",
+  "hue/green",
+  "hue/teal",
+  "hue/blue",
+  "hue/purple",
+  "hue/pink",
+] as const satisfies readonly ColorToken[];
+export const HUE_BACKGROUNDS = [
+  "bg/app",
+  "bg/panel",
+  "bg/menu",
+  "bg/hover",
+  "bg/active",
+  "bg/hover-menu",
+  "bg/selected",
+  "bg/selected-rest",
+] as const satisfies readonly ColorToken[];
+
 export const REQUIRED_PAIRS: readonly Pair[] = [
   { fg: "text/primary", bg: "bg/app", min: 4.5, use: "main text" },
   { fg: "text/primary", bg: "bg/elevated", min: 4.5, use: "main text in menus" },
@@ -67,6 +92,7 @@ export const REQUIRED_PAIRS: readonly Pair[] = [
   ...SYNTAX_FOREGROUNDS.flatMap((fg) =>
     SYNTAX_BACKGROUNDS.map((bg): Pair => ({ fg, bg, min: 4.5, use: "code in a code block" })),
   ),
+  ...HUE_TOKENS.flatMap((fg) => HUE_BACKGROUNDS.map((bg): Pair => ({ fg, bg, min: 3, use: "project or view icon" }))),
 ];
 
 /**

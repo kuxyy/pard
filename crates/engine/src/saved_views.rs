@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Timestamp;
+use crate::color_name::ColorName;
 use crate::db::{DbError, Writer};
 use crate::icon_name::IconName;
 use crate::ids::IdGenerator;
@@ -95,6 +96,8 @@ pub struct SavedView {
     pub id: String,
     pub name: String,
     pub icon: IconName,
+    /// `None` draws the icon in no color of its own.
+    pub color: Option<ColorName>,
     /// `None` is All issues; `Some(id)` belongs to that pard project.
     pub project_id: Option<String>,
     /// Pinned views appear in the sidebar (inside their project, or under Views when global).
@@ -109,6 +112,8 @@ pub struct SavedViewDraft {
     pub id: Option<String>,
     pub name: String,
     pub icon: IconName,
+    /// `None` draws the icon in no color of its own.
+    pub color: Option<ColorName>,
     pub project_id: Option<String>,
     pub pinned: bool,
     pub layout: ViewLayout,
@@ -164,7 +169,7 @@ pub(crate) fn list(state: &Writer) -> Result<Vec<SavedView>, DbError> {
 
 pub(crate) fn live_views(c: &Connection) -> rusqlite::Result<Vec<SavedView>> {
     c.prepare(
-        "SELECT id, name, project_id, pinned, layout, filters, icon FROM saved_view
+        "SELECT id, name, project_id, pinned, layout, filters, icon, color FROM saved_view
          ORDER BY position, id",
     )?
     .query_map([], |r| {
@@ -174,6 +179,7 @@ pub(crate) fn live_views(c: &Connection) -> rusqlite::Result<Vec<SavedView>> {
             id: r.get(0)?,
             name: r.get(1)?,
             icon: IconName::view(&r.get::<_, String>(6)?),
+            color: ColorName::read(r.get::<_, Option<String>>(7)?.as_deref()),
             project_id: r.get(2)?,
             pinned: r.get::<_, i64>(3)? != 0,
             layout: ViewLayout::parse(&r.get::<_, String>(4)?),
@@ -255,6 +261,7 @@ fn save_in(
         Some(v)
             if v.name == name
                 && v.icon == draft.icon
+                && v.color == draft.color
                 && v.project_id == project_id
                 && v.pinned == draft.pinned
                 && v.layout == draft.layout
@@ -269,7 +276,7 @@ fn save_in(
             tx.execute(
                 "UPDATE saved_view
                  SET name = ?2, project_id = ?3, pinned = ?4, layout = ?5, filters = ?6,
-                     updated_at = max(?7, updated_at + 1), icon = ?8
+                     updated_at = max(?7, updated_at + 1), icon = ?8, color = ?9
                  WHERE id = ?1",
                 params![
                     v.id,
@@ -279,7 +286,8 @@ fn save_in(
                     draft.layout.as_str(),
                     filters_json,
                     now,
-                    draft.icon.as_str()
+                    draft.icon.as_str(),
+                    draft.color.as_ref().map(ColorName::as_str)
                 ],
             )?;
             v.id.clone()
@@ -288,9 +296,10 @@ fn save_in(
             let id = format!("sv_{}", ids.next());
             tx.execute(
                 "INSERT INTO saved_view
-                     (id, name, project_id, pinned, layout, filters, position, updated_at, icon)
+                     (id, name, project_id, pinned, layout, filters, position, updated_at, icon,
+                      color)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6,
-                         (SELECT COALESCE(MAX(position) + 1, 0) FROM saved_view), ?7, ?8)",
+                         (SELECT COALESCE(MAX(position) + 1, 0) FROM saved_view), ?7, ?8, ?9)",
                 params![
                     id,
                     name,
@@ -299,7 +308,8 @@ fn save_in(
                     draft.layout.as_str(),
                     filters_json,
                     now,
-                    draft.icon.as_str()
+                    draft.icon.as_str(),
+                    draft.color.as_ref().map(ColorName::as_str)
                 ],
             )?;
             id

@@ -59,6 +59,14 @@ export const COLOR_TOKENS = [
   "syntax/function",
   "syntax/type",
   "syntax/comment",
+  "hue/red",
+  "hue/orange",
+  "hue/yellow",
+  "hue/green",
+  "hue/teal",
+  "hue/blue",
+  "hue/purple",
+  "hue/pink",
 ] as const;
 
 export type ColorToken = (typeof COLOR_TOKENS)[number];

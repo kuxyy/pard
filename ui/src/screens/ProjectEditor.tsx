@@ -25,6 +25,7 @@ import {
   NAME_MAX,
   refusalPlace,
   removeLabel,
+  setColor,
   setIcon,
   setMode,
   setName,
@@ -109,7 +110,7 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
     setRefusal(null);
     const view = draftView(draft, asNew ? null : (project?.id ?? null));
     commands.savePardProject(view).then(
-      (id) => onSaved({ id, name: view.name, icon: view.icon, sources: view.sources }, project === null || asNew),
+      (id) => onSaved({ id, name: view.name, icon: view.icon, color: draft.color, sources: view.sources }, project === null || asNew),
       (error: unknown) => {
         sending.current = false;
         setSaving(false);
@@ -118,6 +119,9 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
         if (refusalPlace(why.code) === "name") nameField.current?.focus();
       },
     );
+  };
+  const selectSuggestion = (e: { currentTarget: HTMLInputElement }) => {
+    if (!draft.named) e.currentTarget.select();
   };
   const cancel = () => (dirty ? setAsking(true) : onClose());
   const keepEditing = () => {
@@ -170,6 +174,8 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
             fallback={PROJECT_DEFAULT_ICON}
             label="Project icon"
             onPick={(icon) => edit(setIcon(draft, icon))}
+            color={draft.color}
+            onColor={(color) => edit(setColor(draft, color))}
           />
           <input
             ref={nameField}
@@ -182,6 +188,10 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
             aria-invalid={nameRefused || undefined}
             aria-describedby={nameRefused ? nameErrorId : undefined}
             onChange={(e) => edit(setName(draft, e.target.value))}
+            // A suggestion is selected whole, so typing replaces it. The click too: in WebKit the
+            // mouseup after the focus drops a selection made on focus.
+            onFocus={selectSuggestion}
+            onClick={selectSuggestion}
           />
         </div>
         {nameRefused && (

@@ -15,13 +15,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::pard_projects::ProjectSource;
 
-/// One project as it is kept, locally and in the file. `icon` is the plain name, so one this
-/// build does not know goes through a merge unchanged.
+/// One project as it is kept, locally and in the file. `icon` and `color` are the plain names, so
+/// ones this build does not know go through a merge unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SyncedProject {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) icon: String,
+    pub(crate) color: Option<String>,
     pub(crate) sources: Vec<ProjectSource>,
     pub(crate) updated_at: i64,
     /// Set when the project was deleted: the mark that keeps it from coming back.
@@ -43,7 +44,7 @@ pub(crate) struct Doc {
 }
 
 type SourceKey<'a> = (&'a str, &'a str, Option<&'a str>);
-type Rank<'a> = (i64, bool, Option<i64>, &'a str, &'a str, Vec<SourceKey<'a>>);
+type Rank<'a> = (i64, bool, Option<i64>, &'a str, &'a str, Option<&'a str>, Vec<SourceKey<'a>>);
 
 /// What decides between two versions of one project: newest first, a deleted one over a live one
 /// on the same date, then the content, which only has to be the same on every computer.
@@ -54,6 +55,7 @@ fn rank(project: &SyncedProject) -> Rank<'_> {
         project.deleted_at,
         &project.name,
         &project.icon,
+        project.color.as_deref(),
         project
             .sources
             .iter()
@@ -185,6 +187,7 @@ mod tests {
                     id: id.to_string(),
                     name: NAMES[usize::try_from(rng.below(3)).unwrap()].to_string(),
                     icon: ICONS[usize::try_from(rng.below(3)).unwrap()].to_string(),
+                    color: None,
                     sources,
                     updated_at,
                     deleted_at,
@@ -240,6 +243,7 @@ mod tests {
             id: id.to_string(),
             name: name.to_string(),
             icon: "Cube".to_string(),
+            color: None,
             sources: vec![source(0)],
             updated_at,
             deleted_at,

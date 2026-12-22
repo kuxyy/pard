@@ -22,14 +22,15 @@ import { NO_FILTERS, NO_PRIORITY } from "./issue-list.ts";
 import type { PardProject } from "./project-sources.ts";
 
 const PROJECTS: PardProject[] = [
-  { id: "pp_api", name: "Backend", icon: "Rocket", sources: [{ repo: "acme/api", label: null }] },
-  { id: "pp_web", name: "Web", icon: "Globe", sources: [{ repo: "acme/web", label: null }] },
+  { id: "pp_api", name: "Backend", icon: "Rocket", color: null, sources: [{ repo: "acme/api", label: null }] },
+  { id: "pp_web", name: "Web", icon: "Globe", color: null, sources: [{ repo: "acme/web", label: null }] },
 ];
 
 const VIEW_A: SavedView = {
   id: "sv_1",
   name: "Urgent bugs",
   icon: "layers",
+  color: null,
   project_id: "pp_api",
   pinned: true,
   layout: "Board",
@@ -40,6 +41,7 @@ const VIEW_B: SavedView = {
   id: "sv_2",
   name: "Backlog triage",
   icon: "layers",
+  color: null,
   project_id: "pp_api",
   pinned: false,
   layout: "List",
@@ -50,6 +52,7 @@ const VIEW_GLOBAL: SavedView = {
   id: "sv_3",
   name: "My release",
   icon: "layers",
+  color: null,
   project_id: null,
   pinned: true,
   layout: "List",
