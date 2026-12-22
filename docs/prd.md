@@ -118,6 +118,7 @@ Single-letter keys, following the conventions keyboard-driven issue trackers alr
 
 - `C` creates, `E` edits, `Enter` opens, `Esc` goes back. `Shift+C` closes the open issue, or reopens a closed one.
 - `J`/`K` or arrows move the focus.
+- While text is edited, `Ctrl+Z` and `Ctrl+Shift+Z` (or `Ctrl+Y`) undo and redo it, and with the focus in no field the property keys still work. After a save, `Ctrl+Z` on the open issue puts back the title and description from before it, once. Leaving a page with unsaved text asks first; editing never disables the sidebar.
 - `S` changes status, `P` priority, `M` milestone, `Shift+E` estimate, `L` changes labels, `A` assigns.
 - A click on an issue in the list, timeline or board picks it; a click on the issue it picked (or a double click) opens it.
 - A click on a list row's priority or status opens that field's menu under it, for the row or, on a checked row, the selection. A row changed in pard (by click, key, menu or bulk) stays where it was in the list, its new status and priority drawn, so a wrong pick can be put back in place; the rows settle when an issue is opened, the view or a filter changes, or the person leaves the page or the scope.

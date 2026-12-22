@@ -139,19 +139,22 @@ export function PrDetail({
     changed: (title, edited) => title !== pr.title || edited !== body,
     onSave: (title, edited) => {
       setEditing(false);
-      main.current?.focus();
       const changed = { title: title !== pr.title ? title : null, body: edited !== body ? edited : null };
       if (changed.title === null && changed.body === null) return;
       setProblem(null);
       commands.editPr(pr.node_id, changed.title, changed.body).then(refresh, (e: unknown) => setProblem(problemText(e)));
     },
-    onCancel: () => {
-      setEditing(false);
-      main.current?.focus();
-    },
+    onCancel: () => setEditing(false),
     at: editAt,
   });
   const main = useRef<HTMLDivElement>(null);
+  // Out of the editor, the keys go back to the page, unless something else was clicked.
+  const wasEditing = useRef(editing);
+  useLayoutEffect(() => {
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    if (wasEditing.current && !editing && lost) main.current?.focus();
+    wasEditing.current = editing;
+  }, [editing]);
   const checksSection = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<Tab>("overview");
   const [box, setBoxState] = useState<"comment" | "review" | null>(null);
@@ -379,9 +382,11 @@ export function PrDetail({
       className={active ? "pr-detail" : "pr-detail preview"}
       aria-label={`Pull request ${pr.repo}#${pr.number}`}
       onKeyDown={onKey}
-      onFocus={() => {
+      onFocus={(e) => {
+        text.focusProps.onFocus(e);
         if (!active) onActivate?.();
       }}
+      onBlur={text.focusProps.onBlur}
     >
       <header className="pr-topbar">
         <nav className="pr-crumbs secondary" aria-label="Breadcrumbs">
@@ -473,6 +478,7 @@ export function PrDetail({
         </div>
       </div>
       <div className="detail-main" ref={main} tabIndex={-1}>
+        {editing && <EditBar edit={text} saveText="Save" discardText="Discard your changes?" />}
         {confirming && (
           <ConfirmMerge
             text={`${mergeMethodText(pr)} ${pr.repo}#${pr.number} at ${shortOid(pr.head_oid)}?`}
@@ -529,6 +535,8 @@ export function PrDetail({
               onSubmit={text.save}
               onCancel={text.leave}
               onNext={() => text.bodyRef.current?.focus(0)}
+              onUndo={text.undoTitle}
+              onRedo={text.redoTitle}
               label="Title"
               inputRef={text.titleRef}
             />
@@ -659,7 +667,6 @@ export function PrDetail({
                 editorRef={text.bodyRef}
               />
             )}
-            {editing && <EditBar edit={text} saveText="Save" discardText="Discard your changes?" />}
 
             <section className="pr-section" aria-label="Checks" ref={checksSection} tabIndex={-1}>
               <h2 className="detail-section-heading">

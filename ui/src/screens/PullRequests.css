@@ -383,6 +383,12 @@
   padding: 4px 8px 32px 20px;
 }
 
+/* The edit bar cancels this scroller's own top padding (base.css › .edit-bar). */
+.pr-detail .edit-bar {
+  top: -4px;
+  margin-top: -4px;
+}
+
 .pr-byline {
   display: flex;
   flex-wrap: wrap;
